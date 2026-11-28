@@ -3,15 +3,14 @@ from pathlib import Path
 
 import pytest
 
+from _runtime_factory import MakeRuntime
 from agentic_analytics.models import AnalysisSession, SessionMode
-from agentic_analytics.runtime import Runtime
-from agentic_analytics.settings import Settings
 
 pytestmark = pytest.mark.docker
 
 
 def test_docker_execution_isolates_host_secrets_network_and_other_sessions(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, make_runtime: MakeRuntime
 ) -> None:
     workspace_a = tmp_path / "a"
     workspace_b = tmp_path / "b"
@@ -20,15 +19,8 @@ def test_docker_execution_isolates_host_secrets_network_and_other_sessions(
     other_secret = workspace_b / "other-secret.txt"
     other_secret.write_text("OTHER_SESSION_SECRET", encoding="utf-8")
     monkeypatch.setenv("AGENTIC_ANALYTICS_TEST_SECRET", "HOST_SECRET")
-    runtime = Runtime.create(
-        Settings(
-            state_dir=tmp_path / "state",
-            allowed_workspace_roots=[tmp_path],
-            execution_backend="docker",
-            docker_image="agentic-analytics-exec:test",
-            execution_timeout_seconds=5,
-            max_execution_timeout_seconds=5,
-        )
+    runtime = make_runtime(
+        tmp_path, docker=True, execution_timeout_seconds=5, max_execution_timeout_seconds=5
     )
     session = AnalysisSession(workspace_root=str(workspace_a), mode=SessionMode.STRICT)
     runtime.sessions.add(session)
@@ -58,19 +50,12 @@ except OSError:
 
 @pytest.mark.parametrize("relative_state", ["state", "custom/state,files"])
 def test_docker_hides_configured_state_and_preserves_existing_archives(
-    tmp_path: Path, relative_state: str
+    tmp_path: Path, relative_state: str, make_runtime: MakeRuntime
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     state = workspace / relative_state
-    runtime = Runtime.create(
-        Settings(
-            state_dir=state,
-            allowed_workspace_roots=[workspace],
-            execution_backend="docker",
-            docker_image="agentic-analytics-exec:test",
-        )
-    )
+    runtime = make_runtime(workspace, docker=True, state_dir=state)
     session = AnalysisSession(workspace_root=str(workspace), mode=SessionMode.STRICT)
     runtime.sessions.add(session)
     sentinel = state / "sentinel.txt"
@@ -121,21 +106,16 @@ except OSError:
         runtime.execution_backend.close_session(session.id)
 
 
-def test_docker_registered_sources_and_hardlink_aliases_remain_readonly(tmp_path: Path) -> None:
+def test_docker_registered_sources_and_hardlink_aliases_remain_readonly(
+    tmp_path: Path, make_runtime: MakeRuntime
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     source_path = workspace / "input,original.csv"
     source_bytes = b"x\n1\n2\n"
     source_path.write_bytes(source_bytes)
     (workspace / "alias.csv").hardlink_to(source_path)
-    runtime = Runtime.create(
-        Settings(
-            state_dir=tmp_path / "state",
-            allowed_workspace_roots=[workspace],
-            execution_backend="docker",
-            docker_image="agentic-analytics-exec:test",
-        )
-    )
+    runtime = make_runtime(workspace, docker=True)
     session = AnalysisSession(workspace_root=str(workspace), mode=SessionMode.STRICT)
     runtime.sessions.add(session)
     source, _ = runtime.inspector.inspect(session, source_path.name)
@@ -177,7 +157,9 @@ Path('outputs/result.txt').write_text('allowed')
         runtime.execution_backend.close_session(session.id)
 
 
-def test_docker_protected_ancestors_cannot_be_renamed(tmp_path: Path) -> None:
+def test_docker_protected_ancestors_cannot_be_renamed(
+    tmp_path: Path, make_runtime: MakeRuntime
+) -> None:
     workspace = tmp_path / "workspace"
     state = workspace / "shared/state-parent/state"
     source_path = workspace / "shared/source-parent/input.csv"
@@ -187,14 +169,7 @@ def test_docker_protected_ancestors_cannot_be_renamed(tmp_path: Path) -> None:
     source_bytes = b"x\n1\n2\n"
     source_path.write_bytes(source_bytes)
     alias.hardlink_to(source_path)
-    runtime = Runtime.create(
-        Settings(
-            state_dir=state,
-            allowed_workspace_roots=[workspace],
-            execution_backend="docker",
-            docker_image="agentic-analytics-exec:test",
-        )
-    )
+    runtime = make_runtime(workspace, docker=True, state_dir=state)
     session = AnalysisSession(workspace_root=str(workspace), mode=SessionMode.STRICT)
     runtime.sessions.add(session)
     sentinel = state / "sentinel.txt"

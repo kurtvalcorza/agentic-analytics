@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from _runtime_factory import build_runtime
 from agentic_analytics.integrity import fingerprint_file
 from agentic_analytics.models import (
     AnalysisSession,
@@ -15,7 +16,6 @@ from agentic_analytics.models import (
 )
 from agentic_analytics.runtime import Runtime
 from agentic_analytics.services.workspace import WorkspaceAuthorizationError
-from agentic_analytics.settings import Settings
 from agentic_analytics.validators.core import CheckResult, ValidationContext
 
 
@@ -24,13 +24,7 @@ def _setup(tmp_path: Path) -> tuple[Runtime, AnalysisSession, Path]:
     workspace.mkdir()
     data = workspace / "data.csv"
     data.write_text("id,value\n1,2\n", encoding="utf-8")
-    runtime = Runtime.create(
-        Settings(
-            state_dir=tmp_path / "state",
-            allowed_workspace_roots=[workspace],
-            execution_backend="subprocess_dev",
-        )
-    )
+    runtime = build_runtime(tmp_path, workspace)
     session = runtime.sessions.add(AnalysisSession(workspace_root=str(workspace)))
     return runtime, session, data
 

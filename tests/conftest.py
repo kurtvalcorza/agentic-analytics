@@ -4,10 +4,13 @@ import subprocess
 import sys
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from _runtime_factory import DOCKER_TEST_IMAGE, MakeRuntime, build_runtime
 from agentic_analytics.dataplane.sandbox import landlock_abi
+from agentic_analytics.runtime import Runtime
 
 _NO_LANDLOCK = (
     "this Linux kernel has no Landlock, so every data-plane worker fails closed with "
@@ -16,7 +19,6 @@ _NO_LANDLOCK = (
 )
 
 
-DOCKER_TEST_IMAGE = "agentic-analytics-exec:test"
 _BUILD_HINT = f"build it with: docker build -t {DOCKER_TEST_IMAGE} -f docker/Dockerfile.exec ."
 
 
@@ -98,3 +100,13 @@ def state_root(tmp_path: Path) -> Path:
     root = tmp_path / "state"
     root.mkdir()
     return root
+
+
+@pytest.fixture
+def make_runtime(tmp_path: Path) -> MakeRuntime:
+    """Build a runtime under this test's ``tmp_path``; see ``_runtime_factory.build_runtime``."""
+
+    def make(workspace: Path | None = None, *, docker: bool = False, **overrides: Any) -> Runtime:
+        return build_runtime(tmp_path, workspace, docker=docker, **overrides)
+
+    return make

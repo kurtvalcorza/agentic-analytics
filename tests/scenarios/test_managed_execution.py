@@ -2,24 +2,21 @@ from pathlib import Path
 
 import pytest
 
+from _runtime_factory import build_runtime
 from agentic_analytics.models import AnalysisSession, SessionMode
 from agentic_analytics.runtime import Runtime
-from agentic_analytics.settings import Settings
 
 pytestmark = pytest.mark.docker
 
 
 def _runtime(tmp_path: Path, workspace: Path, *, timeout: int = 5) -> Runtime:
-    return Runtime.create(
-        Settings(
-            state_dir=tmp_path / "state",
-            workspace_base_dir=tmp_path / "managed",
-            allowed_workspace_roots=[workspace],
-            execution_backend="docker",
-            docker_image="agentic-analytics-exec:test",
-            execution_timeout_seconds=timeout,
-            max_execution_timeout_seconds=max(timeout, 5),
-        )
+    return build_runtime(
+        tmp_path,
+        workspace,
+        docker=True,
+        workspace_base_dir=tmp_path / "managed",
+        execution_timeout_seconds=timeout,
+        max_execution_timeout_seconds=max(timeout, 5),
     )
 
 
@@ -75,15 +72,7 @@ def test_managed_execution_timeout_destroys_runaway_container(tmp_path: Path) ->
 def test_managed_output_truncation_is_persisted(tmp_path: Path, timed_out: bool) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    runtime = Runtime.create(
-        Settings(
-            state_dir=tmp_path / "state",
-            allowed_workspace_roots=[workspace],
-            execution_backend="docker",
-            docker_image="agentic-analytics-exec:test",
-            max_output_chars=1024,
-        )
-    )
+    runtime = build_runtime(tmp_path, workspace, docker=True, max_output_chars=1024)
     session = AnalysisSession(workspace_root=str(workspace), mode=SessionMode.STRICT)
     runtime.sessions.add(session)
     code = "import sys\nsys.stdout.write('o' * 2049)\nsys.stderr.write('e' * 2049)\n"

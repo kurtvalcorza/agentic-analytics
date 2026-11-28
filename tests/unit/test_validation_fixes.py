@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from _runtime_factory import build_runtime
 from agentic_analytics.models import (
     AnalysisSession,
     DataSource,
@@ -10,17 +11,10 @@ from agentic_analytics.models import (
 )
 from agentic_analytics.runtime import Runtime
 from agentic_analytics.services.validation import ValidationRequestError
-from agentic_analytics.settings import Settings
 
 
 def _runtime(tmp_path: Path, workspace: Path) -> Runtime:
-    return Runtime.create(
-        Settings(
-            state_dir=tmp_path / "state",
-            allowed_workspace_roots=[workspace],
-            execution_backend="subprocess_dev",
-        )
-    )
+    return build_runtime(tmp_path, workspace)
 
 
 def _session(runtime: Runtime, workspace: Path, **metadata: object) -> AnalysisSession:

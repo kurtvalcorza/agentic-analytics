@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from _runtime_factory import DOCKER_TEST_IMAGE, build_runtime
 from agentic_analytics.execution_backends import output_quota
 from agentic_analytics.execution_backends.output_quota import (
     OutputArchiveError,
@@ -44,17 +45,12 @@ def _runtime(tmp_path: Path, **overrides: Any) -> tuple[Runtime, AnalysisSession
     workspace.mkdir()
     (workspace / "input.csv").write_text("x\n1\n", encoding="utf-8")
     settings: dict[str, Any] = {
-        "state_dir": tmp_path / "state",
-        "allowed_workspace_roots": [workspace],
-        "execution_backend": "docker",
-        "docker_image": "agentic-analytics-exec:test",
         "docker_output_quota_bytes": QUOTA,
         "min_free_disk_bytes": 0,
         "execution_timeout_seconds": 30,
         "max_execution_timeout_seconds": 30,
     }
-    settings.update(overrides)
-    runtime = Runtime.create(Settings(**settings))
+    runtime = build_runtime(tmp_path, workspace, docker=True, **(settings | overrides))
     session = runtime.sessions.add(
         AnalysisSession(workspace_root=str(workspace), mode=SessionMode.STRICT)
     )
@@ -651,7 +647,7 @@ open('outputs/soft.txt', 'w').write(str(resource.getrlimit(resource.RLIMIT_NOFIL
             "docker",
             "run",
             "--rm",
-            "agentic-analytics-exec:test",
+            DOCKER_TEST_IMAGE,
             "python",
             "-c",
             "import resource; print(resource.getrlimit(resource.RLIMIT_NOFILE)[0])",
