@@ -108,6 +108,8 @@ class ValidationService:
             claim_texts=claim_texts or [],
             duplicate_keys=duplicate_keys or {},
             data_plane=self.data_plane,
+            prefetch_null_counts="missingness" in selected,
+            prefetch_distinct="duplicates" in selected,
         )
         all_findings: list[ValidationFinding] = []
         checks_run: list[str] = []

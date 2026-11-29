@@ -24,6 +24,36 @@ _SUPPORTED_TABULAR = READABLE_SOURCE_KINDS
 # incomplete (inconclusive). SQL programming errors are raised as caller errors instead.
 
 
+@dataclass(frozen=True, slots=True)
+class _StatsShape:
+    """Which optional counts a table_stats request computes."""
+
+    null_counts: bool
+    distinct: bool
+    duplicate_keys: tuple[str, ...]
+
+    def covers(self, other: _StatsShape) -> bool:
+        # A request for duplicate counts needs the exact keys: a result for other keys reports
+        # a different duplicate_key_rows (or unknown_keys). A request for neither ignores them.
+        keys_match = self.duplicate_keys == other.duplicate_keys or not (
+            other.distinct or other.duplicate_keys
+        )
+        return (
+            (self.null_counts or not other.null_counts)
+            and (self.distinct or not other.distinct)
+            and keys_match
+        )
+
+    def widen(
+        self, *, null_counts: bool, distinct: bool, duplicate_keys: tuple[str, ...]
+    ) -> _StatsShape:
+        return _StatsShape(
+            self.null_counts or null_counts,
+            self.distinct or distinct,
+            self.duplicate_keys or duplicate_keys,
+        )
+
+
 @dataclass(slots=True)
 class ValidationContext:
     session: AnalysisSession
@@ -38,6 +68,16 @@ class ValidationContext:
     duplicate_keys: dict[str, list[str]] = field(default_factory=dict)
     # Isolated DuckDB worker (SEC-02); required by the checks that read source data.
     data_plane: DataPlaneClient | None = None
+    # What this run's data checks will ask of each source (C15). The first table_stats call
+    # for a source asks for all of it, so one worker serves every check that reads the source.
+    # The validation service sets these from the selected checks; both default off.
+    prefetch_null_counts: bool = False
+    prefetch_distinct: bool = False
+    _stats: dict[tuple[str, str], tuple[_StatsShape, dict[str, Any]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    # Sources whose combined call failed this run; later checks ask only for their own needs.
+    _no_prefetch: set[tuple[str, str]] = field(default_factory=set, init=False, repr=False)
 
     def table_stats(
         self,
@@ -48,6 +88,36 @@ class ValidationContext:
         distinct: bool = False,
         duplicate_keys: Sequence[str] = (),
     ) -> dict[str, Any]:
+        asked = _StatsShape(null_counts, distinct, tuple(duplicate_keys))
+        key = (source.id, str(path))
+        cached = self._stats.get(key)
+        if cached is not None and cached[0].covers(asked):
+            return cached[1]
+        wide = asked.widen(
+            null_counts=self.prefetch_null_counts,
+            distinct=self.prefetch_distinct,
+            duplicate_keys=(
+                tuple(self.source_duplicate_keys(source)) if self.prefetch_distinct else ()
+            ),
+        )
+        if wide != asked and key not in self._no_prefetch:
+            try:
+                stats = self._call_table_stats(source, path, wide)
+            except (DataPlaneError, ValueError):
+                # The combined scan does more work under the same deadline and limits. Retry
+                # with only what this check asked for, so prefetching for a later check can
+                # never make this one inconclusive.
+                self._no_prefetch.add(key)
+            else:
+                self._stats[key] = (wide, stats)
+                return stats
+        stats = self._call_table_stats(source, path, asked)
+        self._stats[key] = (asked, stats)
+        return stats
+
+    def _call_table_stats(
+        self, source: DataSource, path: Path, shape: _StatsShape
+    ) -> dict[str, Any]:
         if self.data_plane is None:
             raise RuntimeError("data-reading validation checks require a data-plane client")
         timeout = self.data_plane.settings.data_plane_timeout_seconds
@@ -57,9 +127,9 @@ class ValidationContext:
                     path=str(path),
                     kind=source.kind.value,
                     limits=self.data_plane.limits(timeout),
-                    null_counts=null_counts,
-                    distinct=distinct,
-                    duplicate_keys=tuple(duplicate_keys),
+                    null_counts=shape.null_counts,
+                    distinct=shape.distinct,
+                    duplicate_keys=shape.duplicate_keys,
                 ),
                 deadline_seconds=timeout,
             )
