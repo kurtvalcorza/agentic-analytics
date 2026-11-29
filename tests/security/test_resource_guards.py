@@ -10,12 +10,12 @@ from typing import Any
 import _processes
 import pytest
 
+from _runtime_factory import build_runtime
 from agentic_analytics import procutil
 from agentic_analytics.execution_backends import guards
 from agentic_analytics.execution_backends.guards import DiskLimits, WorkspaceDiskGuard
 from agentic_analytics.models import AnalysisSession, ExecutionStatus, SessionMode
 from agentic_analytics.runtime import Runtime
-from agentic_analytics.settings import Settings
 
 
 def _runtime(tmp_path: Path, **overrides: Any) -> tuple[Runtime, AnalysisSession, Path]:
@@ -23,15 +23,11 @@ def _runtime(tmp_path: Path, **overrides: Any) -> tuple[Runtime, AnalysisSession
     workspace.mkdir()
     (workspace / "input.csv").write_text("x\n1\n", encoding="utf-8")
     settings: dict[str, Any] = {
-        "state_dir": tmp_path / "state",
-        "allowed_workspace_roots": [workspace],
-        "execution_backend": "subprocess_dev",
         "max_execution_output_bytes": 256 * 1024,
         "max_execution_output_files": 50,
         "min_free_disk_bytes": 0,
     }
-    settings.update(overrides)
-    runtime = Runtime.create(Settings(**settings))
+    runtime = build_runtime(tmp_path, workspace, **(settings | overrides))
     session = runtime.sessions.add(
         AnalysisSession(workspace_root=str(workspace), mode=SessionMode.PERMISSIVE)
     )

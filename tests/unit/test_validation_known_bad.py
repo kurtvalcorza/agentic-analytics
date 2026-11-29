@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from _runtime_factory import MakeRuntime
 from agentic_analytics.integrity import fingerprint_file
 from agentic_analytics.models import (
     AnalysisSession,
@@ -8,22 +9,16 @@ from agentic_analytics.models import (
     SessionMode,
     SourceKind,
 )
-from agentic_analytics.runtime import Runtime
-from agentic_analytics.settings import Settings
 
 
-def test_known_bad_fixture_triggers_all_v1_validators(tmp_path: Path) -> None:
+def test_known_bad_fixture_triggers_all_v1_validators(
+    tmp_path: Path, make_runtime: MakeRuntime
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     data = workspace / "data.csv"
     data.write_text("id,value\n1,\n1,2\n2,\n", encoding="utf-8")
-    runtime = Runtime.create(
-        Settings(
-            state_dir=tmp_path / "state",
-            allowed_workspace_roots=[workspace],
-            execution_backend="subprocess_dev",
-        )
-    )
+    runtime = make_runtime(workspace)
     session = AnalysisSession(
         workspace_root=str(workspace),
         mode=SessionMode.PERMISSIVE,

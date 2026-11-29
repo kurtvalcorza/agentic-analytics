@@ -2,24 +2,18 @@ from pathlib import Path
 
 import pytest
 
+from _runtime_factory import build_runtime
 from agentic_analytics.models import AnalysisSession, SessionMode
 from agentic_analytics.runtime import Runtime
 from agentic_analytics.services.artifact_registry import ArtifactLimitError, snapshot_workspace
 from agentic_analytics.services.workspace import WorkspaceAuthorizationError
-from agentic_analytics.settings import Settings
 
 
 def _runtime(tmp_path: Path) -> tuple[Runtime, AnalysisSession, Path]:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    runtime = Runtime.create(
-        Settings(
-            state_dir=tmp_path / "state",
-            workspace_base_dir=tmp_path / "generated",
-            allowed_workspace_roots=[workspace],
-            execution_backend="subprocess_dev",
-            max_artifact_bytes=1024,
-        )
+    runtime = build_runtime(
+        tmp_path, workspace, workspace_base_dir=tmp_path / "generated", max_artifact_bytes=1024
     )
     return (
         runtime,
