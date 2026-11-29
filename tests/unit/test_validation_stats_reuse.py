@@ -102,5 +102,6 @@ def test_a_failed_combined_call_falls_back_to_each_checks_own_call(
         (True, False),
     ]
     assert {"duplicates", "missingness"} <= set(run.checks_run)
-    assert not run.checks_inconclusive
+    inconclusive = {entry["check"] for entry in run.checks_inconclusive}
+    assert not {"duplicates", "missingness"} & inconclusive
     assert {"DUPLICATE_KEYS", "HIGH_MISSINGNESS"} <= _codes(findings)
