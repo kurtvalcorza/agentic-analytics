@@ -21,6 +21,12 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: docker
+    # Dockerfile.exec (uv, python base) and Dockerfile.trivy (the CI scanner). CI reads its uv
+    # version from Dockerfile.exec, so a uv bump here needs no other file changed (R7).
     directory: /docker
     schedule:
       interval: weekly
+    groups:
+      # One PR for all image bumps, so they are tested together.
+      docker:
+        patterns: ["*"]
