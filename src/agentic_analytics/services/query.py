@@ -13,6 +13,7 @@ from agentic_analytics.dataplane.requests import QueryRequest, SourceView
 from agentic_analytics.ids import EntityType, new_id
 from agentic_analytics.integrity import fingerprint_file
 from agentic_analytics.models import (
+    READABLE_SOURCE_KINDS,
     AnalysisSession,
     ExecutionRecord,
     ExecutionStatus,
@@ -289,6 +290,8 @@ class QueryService:
             source = self.sources.get(session.id, source_id)
             if source.relative_path is None:
                 raise QueryRejected("URI/database sources are not supported by local query")
+            if source.kind not in READABLE_SOURCE_KINDS:
+                raise QueryRejected(f"source {source_id} is {source.kind}, not CSV or Parquet")
             path = self.workspace.resolve_file(session.workspace_root, source.relative_path)
             # Recompute the fingerprint at execution start so results are always attributable to
             # the exact bytes queried; a source modified after inspection is rejected.

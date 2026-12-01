@@ -53,13 +53,19 @@ def sql_string(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+# One reader per kind in requests.READABLE_KINDS (a unit test keeps the two equal); requests
+# reject any other kind before dispatch.
+READERS: dict[str, str] = {
+    "csv": "read_csv({}, strict_mode = true)",
+    "parquet": "read_parquet({})",
+}
+
+
 def reader_sql(kind: str, path: str) -> str:
-    literal = sql_string(path)
-    if kind == "csv":
-        return f"read_csv({literal}, strict_mode = true)"
-    if kind == "parquet":
-        return f"read_parquet({literal})"
-    raise ValueError(f"unsupported source kind: {kind}")
+    reader = READERS.get(kind)
+    if reader is None:
+        raise ValueError(f"unsupported source kind: {kind}")
+    return reader.format(sql_string(path))
 
 
 # DuckDB 2.0 added an async I/O thread pool ("async_threads", default 4 x the visible CPU count);

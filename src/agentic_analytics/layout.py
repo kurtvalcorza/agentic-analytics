@@ -13,10 +13,31 @@ from pathlib import Path
 # staging); never an analytical source and never snapshotted as an execution output.
 INTERNAL_DIR_NAME = ".agentic-analytics"
 
+# Subdirectories of the internal directory.
+STATE_DIR_NAME = "state"
+WORKSPACES_DIR_NAME = "workspaces"
+DEV_HOME_DIR_NAME = "dev-home"
+
 # Subdirectories of ``state_dir``.
 ARCHIVE_DIR_NAME = "artifacts"
 SCRATCH_DIR_NAME = "tmp"
 DATAPLANE_SCRATCH_DIR_NAME = "dataplane"
+
+# How artifact lineage names the archive: relative to the configured state directory, so a
+# record never carries an absolute server path.
+ARCHIVE_LINEAGE_ROOT = f"<state_dir>/{ARCHIVE_DIR_NAME}"
+
+
+def internal_dir(root: Path) -> Path:
+    """The server's own directory under ``root`` (a workspace, or the server's cwd)."""
+
+    return root / INTERNAL_DIR_NAME
+
+
+def default_state_dir(root: Path) -> Path:
+    """Where server state lives when ``state_dir`` is not configured, relative to ``root``."""
+
+    return internal_dir(root) / STATE_DIR_NAME
 
 
 def archive_dir(state_dir: Path) -> Path:

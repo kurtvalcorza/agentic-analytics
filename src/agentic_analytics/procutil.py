@@ -16,9 +16,11 @@ import os
 import signal
 import subprocess
 import threading
+import time
 from typing import IO, Any
 
 CHUNK_SIZE = 65536
+_WAIT_POLL_SECONDS = 0.05
 
 
 def drain_bounded[T: (str, bytes)](
@@ -43,6 +45,28 @@ def drain_bounded[T: (str, bytes)](
             chunks.append(kept)
             total += len(kept)
     stream.close()
+
+
+def wait_unreaped(proc: subprocess.Popen[Any], timeout: float) -> bool:
+    """Wait up to ``timeout`` seconds for ``proc`` to exit, but leave it unreaped.
+
+    An exited but unreaped leader still holds its group id, so the group can then be swept
+    safely (see the module docstring), including descendants that closed their pipes. Reap it
+    afterwards with ``proc.wait()``. Returns False on timeout.
+    """
+
+    deadline = time.monotonic() + timeout
+    while proc.returncode is None:
+        try:
+            exited = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return True  # reaped elsewhere
+        if exited is not None:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_WAIT_POLL_SECONDS)
+    return True
 
 
 def kill_group(pgid: int) -> None:

@@ -9,7 +9,7 @@ Build a local-first MCP analytical runtime whose durable interfaces are host-neu
 ## Technical Context
 
 **Language/Version**: Python 3.12+  
-**Primary Dependencies**: MCP Python SDK, Pydantic v2, DuckDB, PyArrow, pandas or Polars for interoperability, Docker CLI/SDK abstraction, Typer for local admin/conformance CLI, pytest  
+**Primary Dependencies**: MCP Python SDK, Pydantic v2, DuckDB, PyArrow, pandas or Polars for interoperability, Docker CLI/SDK abstraction, pytest (no CLI framework: the `agentic-analytics` entry point takes no arguments; Typer was dropped in D4)  
 **Storage**: Append-oriented JSON/JSONL session records plus content-addressed artifact metadata for v1; repository interfaces allow later SQLite migration  
 **Testing**: pytest, JSON Schema validation, protocol-level MCP tests, sandbox/security scenario tests  
 **Target Platform**: Linux and macOS developer workstations (Windows through WSL2; native Windows is unsupported since C14, 2026-11-28) with Docker-compatible execution for strict mode  

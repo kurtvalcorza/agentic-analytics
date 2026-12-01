@@ -14,6 +14,15 @@ DOCKER_CPUS = 1.0
 DOCKER_PIDS_LIMIT = 128
 # Size of each run's tmpfs at /workspace/outputs (SEC-01).
 DOCKER_OUTPUT_QUOTA_BYTES = 256 * MIB
+# The container's other tmpfs mounts. Their pages are charged to container memory like the
+# outputs quota, so Settings budgets all three against DOCKER_TMPFS_MEMORY_SHARE of memory.
+DOCKER_TMP_TMPFS_MIB = 128
+DOCKER_SHM_MIB = 64
+DOCKER_TMPFS_MEMORY_SHARE = 0.8
+# A run has exhausted its outputs quota once free space falls to this floor or to
+# 1/QUOTA_EXHAUSTED_FREE_DIVISOR of the quota, whichever is larger.
+QUOTA_EXHAUSTED_MIN_FREE_BYTES = 64 * 1024
+QUOTA_EXHAUSTED_FREE_DIVISOR = 100
 
 MAX_OUTPUT_CHARS = 65536
 

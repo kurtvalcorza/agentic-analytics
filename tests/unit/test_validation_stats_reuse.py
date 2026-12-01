@@ -9,6 +9,12 @@ from agentic_analytics.dataplane import DataPlaneError
 from agentic_analytics.dataplane.requests import TableStatsRequest
 from agentic_analytics.models import AnalysisSession, SessionMode
 from agentic_analytics.runtime import Runtime
+from agentic_analytics.validators.core import (
+    DEFAULT_VALIDATORS,
+    DuplicateObservationValidator,
+    MissingnessValidator,
+    stats_prefetch,
+)
 
 # id 1 repeats (one duplicate key row) and value is missing in 2 of 3 rows; no whole-row repeat.
 _DATA = "id,value\n1,\n1,2\n2,\n"
@@ -105,3 +111,19 @@ def test_a_failed_combined_call_falls_back_to_each_checks_own_call(
     inconclusive = {entry["check"] for entry in run.checks_inconclusive}
     assert not {"duplicates", "missingness"} & inconclusive
     assert {"DUPLICATE_KEYS", "HIGH_MISSINGNESS"} <= _codes(findings)
+
+
+def test_prefetch_follows_the_validators_not_their_names() -> None:
+    # R14: renaming a check must not silently turn the combined call off.
+    class RenamedDuplicates(DuplicateObservationValidator):
+        name = "duplicate-rows"
+
+    class RenamedMissingness(MissingnessValidator):
+        name = "null-share"
+
+    assert stats_prefetch([RenamedDuplicates()]) == (False, True)
+    assert stats_prefetch([RenamedMissingness()]) == (True, False)
+    assert stats_prefetch([RenamedDuplicates(), RenamedMissingness()]) == (True, True)
+    assert stats_prefetch(
+        v for v in DEFAULT_VALIDATORS if v.name not in {"duplicates", "missingness"}
+    ) == (False, False)
