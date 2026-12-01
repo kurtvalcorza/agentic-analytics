@@ -15,7 +15,9 @@ The product boundary is the MCP protocol, not a host-specific plugin. Core corre
 
 ## Quickstart
 
-Requires Python 3.12+ and, for sandboxed execution, Docker.
+Requires Python 3.12+ on Linux or macOS and, for sandboxed execution, Docker. Native
+Windows is not supported (the package refuses to import there); use WSL2. The confined
+data plane needs Linux; see [Development](#development).
 
 ```bash
 # Install
@@ -66,7 +68,7 @@ The runtime exposes a versioned MCP tool surface over a host-neutral core:
 - **Validation** — `validate_analysis` runs deterministic checks (evidence coverage, stale sources, duplicates, missingness, denominator consistency, unsupported causal language) and returns bounded, provenance-linked findings. Only a run covering the full default baseline with no findings or inconclusive checks reports `validated`; a clean subset reports `partial`, and every response carries `coverage_complete` and an `assurance` statement.
 - **Large results** — query results that exceed the row or response-size budget spill to a Parquet artifact, with a bounded in-context preview derived from the same evaluation.
 
-Persistence is append-only and session-scoped, with atomic record publication, canonical typed IDs, and UTC-normalized timestamps. Quality gates (ruff lint and format, mypy, pytest with an 85% coverage floor, and the sandbox image build and scan) run in CI.
+Persistence is append-only and session-scoped, with atomic record publication, canonical typed IDs, and UTC-normalized timestamps. CI gates every pull request on ruff lint and format, mypy, and pytest with an 85% coverage floor (Python 3.12 and 3.15), the sandbox image build, a Trivy image scan that fails only on a CRITICAL finding with a fix available (HIGH findings are reported, not gated), and a `pip-audit` dependency scan.
 
 See `specs/001-agent-agnostic-analytical-runtime/` for the specification, plan, contracts, data model, and implementation task graph. The runtime is delivered as a stack of layered pull requests: runtime foundation → data plane → managed execution → evidence ledger → validation → large-data spill.
 
@@ -116,14 +118,14 @@ The remaining hardening work is tracked in the security-hardening RFC (issue #10
 
 Requires Python 3.12+ on Linux or macOS. **Native Windows is not supported:** importing the package there raises `UnsupportedPlatformError`, because the confined data plane needs Linux (Landlock and seccomp) and process control needs POSIX. On Windows, run the server and the tests in WSL2 or a Linux container. macOS runs without data-plane confinement (see above).
 
-CI installs exactly the reviewed `uv.lock` (`uv sync --frozen`), pins GitHub Actions and the sandbox base image by digest, and runs a dependency vulnerability scan plus SBOM generation. The sandbox image installs its Python packages from the same `uv.lock` (the `exec` dependency group), with hashes, so the server and the sandbox run the same versions and the scan covers both. It enforces `ruff format` and a test coverage floor of 85%. Dependabot updates only `uv.lock` (grouped weekly); raising a version range in `pyproject.toml` is a deliberate change. To reproduce locally:
+CI installs exactly the reviewed `uv.lock` (`uv sync --frozen`), pins GitHub Actions by commit SHA and the sandbox's base images by digest, and runs a dependency vulnerability scan (`pip-audit`) plus SBOM generation. The sandbox image installs its Python packages from the same `uv.lock` (the `exec` dependency group), with hashes, so the server and the sandbox run the same versions and the scan covers both. It enforces `ruff format` and a test coverage floor of 85%. For Python dependencies Dependabot changes only `uv.lock`: minor and patch updates come as one grouped weekly PR, other updates one PR each, and raising a version range in `pyproject.toml` is a deliberate change. Dependabot also proposes weekly bumps of the pinned Actions (grouped) and of the Dockerfile's base images. To reproduce the CI checks locally:
 
 ```bash
 uv sync --frozen --extra dev
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy src
-uv run pytest --cov=agentic_analytics --cov-fail-under=85
+uv run --frozen ruff check .
+uv run --frozen ruff format --check .
+uv run --frozen mypy src
+uv run --frozen pytest --cov=agentic_analytics --cov-fail-under=85
 ```
 
 The full suite needs Linux (or WSL2) with Landlock, Docker, and the `agentic-analytics-exec:test` image. [Running the tests](docs/testing.md) covers the setup and what is skipped when part of it is missing.
@@ -182,7 +184,7 @@ This project is developed with AI coding assistants under human direction:
 - Specification and initial implementation were produced with **OpenAI Codex**, which also performed automated code review.
 - Review-finding remediation, security/robustness hardening, and documentation were done with **Anthropic Claude** (via Claude Code).
 
-The maintainer directs the work and is responsible for all changes. AI contributions are attributed per-commit via `Co-Authored-By` trailers, and every change lands through pull requests gated by CI (ruff, mypy, tests, and the sandbox image build).
+The maintainer directs the work and is responsible for all changes. AI contributions are attributed per-commit via `Co-Authored-By` trailers, and every change lands through a pull request: a ruleset on `main` requires the `quality` check (ruff, format, mypy, tests with the coverage floor on Python 3.12 and 3.15, the sandbox image build and scan) and the `supply-chain` check (lockfile check, dependency scan, SBOM).
 
 ## License
 
