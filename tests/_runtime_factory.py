@@ -4,9 +4,11 @@ Tests take the ``make_runtime`` fixture from ``conftest.py``; module-level helpe
 have ``tmp_path`` call ``build_runtime`` directly. Both build the same runtime.
 """
 
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
 
+from agentic_analytics.models import AnalysisSession, SessionMode
 from agentic_analytics.runtime import Runtime
 from agentic_analytics.settings import Settings
 
@@ -35,6 +37,32 @@ def build_runtime(
         settings.update(execution_backend="docker", docker_image=DOCKER_TEST_IMAGE)
     settings.update(overrides)
     return Runtime.create(Settings(**settings))
+
+
+def add_session(
+    runtime: Runtime,
+    files: Mapping[str, str] | None = None,
+    *,
+    mode: SessionMode = SessionMode.STRICT,
+    inspect: Iterable[str] = (),
+    **metadata: Any,
+) -> AnalysisSession:
+    """Register a session on the runtime's (first) workspace, after writing ``files`` there.
+
+    ``files`` maps a file name to its text. Each name in ``inspect`` is then inspected, so it
+    is a registered source of the session. ``metadata`` becomes the session's metadata, and
+    ``mode`` defaults to the model's own default, STRICT (R16).
+    """
+
+    workspace = runtime.settings.allowed_workspace_roots[0]
+    for name, text in (files or {}).items():
+        (workspace / name).write_text(text, encoding="utf-8")
+    session = runtime.sessions.add(
+        AnalysisSession(workspace_root=str(workspace), mode=mode, metadata=metadata)
+    )
+    for name in inspect:
+        runtime.inspector.inspect(session, name)
+    return session
 
 
 class MakeRuntime(Protocol):

@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import subprocess
@@ -20,6 +21,22 @@ _NO_LANDLOCK = (
 
 
 _BUILD_HINT = f"build it with: docker build -t {DOCKER_TEST_IMAGE} -f docker/Dockerfile.exec ."
+_ROOT = Path(__file__).resolve().parents[1]
+# Written by docker/Dockerfile.exec: sha256sum of the files the image is built from (R9).
+_BUILD_INPUTS_FILE = "/etc/agentic-analytics-build-inputs"
+_BUILD_INPUTS = {
+    "Dockerfile.exec": _ROOT / "docker" / "Dockerfile.exec",
+    "uv.lock": _ROOT / "uv.lock",
+}
+
+
+def _expected_build_inputs() -> str:
+    """What ``sha256sum Dockerfile.exec uv.lock`` prints for this checkout."""
+
+    return "".join(
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n"
+        for name, path in _BUILD_INPUTS.items()
+    )
 
 
 @cache
@@ -37,12 +54,29 @@ def _docker_unavailable() -> str | None:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"docker did not answer: {exc}"
-    if probe.returncode == 0:
-        return None
-    detail = (probe.stderr.strip().splitlines() or [""])[-1]
-    if "no such image" in detail.lower():
-        return f"the {DOCKER_TEST_IMAGE} image is missing; {_BUILD_HINT}"
-    return f"docker image inspect failed ({detail or probe.returncode}); is the daemon running?"
+    if probe.returncode != 0:
+        detail = (probe.stderr.strip().splitlines() or [""])[-1]
+        if "no such image" in detail.lower():
+            return f"the {DOCKER_TEST_IMAGE} image is missing; {_BUILD_HINT}"
+        return f"docker image inspect failed ({detail or probe.returncode}); is the daemon running?"
+    try:
+        recorded = subprocess.run(
+            [
+                *("docker", "run", "--rm", "--network", "none", "--entrypoint", "cat"),
+                *(DOCKER_TEST_IMAGE, _BUILD_INPUTS_FILE),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"docker did not answer: {exc}"
+    if recorded.returncode != 0 or recorded.stdout != _expected_build_inputs():
+        return (
+            f"the {DOCKER_TEST_IMAGE} image is stale: it was not built from this checkout's "
+            f"docker/Dockerfile.exec and uv.lock; {_BUILD_HINT}"
+        )
+    return None
 
 
 def _confinement_unavailable() -> bool:

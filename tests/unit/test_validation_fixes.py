@@ -2,9 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from _runtime_factory import build_runtime
+from _runtime_factory import add_session, build_runtime
 from agentic_analytics.models import (
-    AnalysisSession,
     DataSource,
     EvidenceClassification,
     SourceKind,
@@ -17,17 +16,11 @@ def _runtime(tmp_path: Path, workspace: Path) -> Runtime:
     return build_runtime(tmp_path, workspace)
 
 
-def _session(runtime: Runtime, workspace: Path, **metadata: object) -> AnalysisSession:
-    session = AnalysisSession(workspace_root=str(workspace), metadata=metadata)
-    runtime.sessions.add(session)
-    return session
-
-
 def test_unknown_check_is_rejected(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
     runtime = _runtime(tmp_path, workspace)
-    session = _session(runtime, workspace)
+    session = add_session(runtime)
 
     with pytest.raises(ValidationRequestError, match="unknown validation checks"):
         runtime.validation.validate(session, checks=["typo"])
@@ -37,7 +30,7 @@ def test_inconclusive_only_run_is_not_validated(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
     runtime = _runtime(tmp_path, workspace)
-    session = _session(runtime, workspace)
+    session = add_session(runtime)
 
     run, findings = runtime.validation.validate(session)
     assert findings == []
@@ -50,7 +43,7 @@ def test_boolean_denominator_is_rejected(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
     runtime = _runtime(tmp_path, workspace)
-    session = _session(runtime, workspace)
+    session = add_session(runtime)
     source = runtime.sources.add(
         DataSource(
             session_id=session.id,
@@ -76,7 +69,7 @@ def test_registered_causal_design_allows_causal_claims(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
     runtime = _runtime(tmp_path, workspace)
-    session = _session(runtime, workspace, causal_design=True)
+    session = add_session(runtime, causal_design=True)
 
     _, findings = runtime.validation.validate(
         session,
@@ -90,7 +83,7 @@ def test_causal_gerund_is_detected(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
     runtime = _runtime(tmp_path, workspace)
-    session = _session(runtime, workspace, analysis_design="observational")
+    session = add_session(runtime, analysis_design="observational")
 
     _, findings = runtime.validation.validate(
         session,
@@ -104,7 +97,7 @@ def test_evidence_derived_causal_finding_links_evidence(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
     runtime = _runtime(tmp_path, workspace)
-    session = _session(runtime, workspace, analysis_design="observational")
+    session = add_session(runtime, analysis_design="observational")
     source = runtime.sources.add(
         DataSource(
             session_id=session.id,
@@ -133,7 +126,7 @@ def test_missing_source_blocks_without_aborting(tmp_path: Path) -> None:
     data = workspace / "data.csv"
     data.write_text("id,value\n1,2\n", encoding="utf-8")
     runtime = _runtime(tmp_path, workspace)
-    session = _session(runtime, workspace)
+    session = add_session(runtime)
     runtime.inspector.inspect(session, "data.csv")
     data.unlink()
 
@@ -147,7 +140,7 @@ def test_duplicate_keys_are_reachable_via_request(tmp_path: Path) -> None:
     workspace.mkdir()
     (workspace / "data.csv").write_text("id,value\n1,a\n1,b\n2,c\n", encoding="utf-8")
     runtime = _runtime(tmp_path, workspace)
-    session = _session(runtime, workspace)
+    session = add_session(runtime)
     runtime.inspector.inspect(session, "data.csv")
 
     _, findings = runtime.validation.validate(

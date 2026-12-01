@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from _runtime_factory import MakeRuntime
+from _runtime_factory import MakeRuntime, add_session
 from agentic_analytics.dataplane import DataPlaneError
 from agentic_analytics.dataplane.requests import TableStatsRequest
 from agentic_analytics.models import AnalysisSession, SessionMode
@@ -22,12 +22,9 @@ _DATA = "id,value\n1,\n1,2\n2,\n"
 
 def _setup(make_runtime: MakeRuntime) -> tuple[Runtime, AnalysisSession, list[TableStatsRequest]]:
     runtime = make_runtime()
-    workspace = runtime.settings.allowed_workspace_roots[0]
-    (workspace / "data.csv").write_text(_DATA, encoding="utf-8")
-    session = runtime.sessions.add(
-        AnalysisSession(workspace_root=str(workspace), mode=SessionMode.PERMISSIVE)
+    session = add_session(
+        runtime, {"data.csv": _DATA}, mode=SessionMode.PERMISSIVE, inspect=["data.csv"]
     )
-    runtime.inspector.inspect(session, "data.csv")
     return runtime, session, []
 
 

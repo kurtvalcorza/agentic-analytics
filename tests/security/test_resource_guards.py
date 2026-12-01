@@ -10,7 +10,7 @@ from typing import Any
 import _processes
 import pytest
 
-from _runtime_factory import build_runtime
+from _runtime_factory import add_session, build_runtime
 from agentic_analytics import procutil
 from agentic_analytics.execution_backends import guards
 from agentic_analytics.execution_backends.guards import DiskLimits, WorkspaceDiskGuard
@@ -19,19 +19,14 @@ from agentic_analytics.runtime import Runtime
 
 
 def _runtime(tmp_path: Path, **overrides: Any) -> tuple[Runtime, AnalysisSession, Path]:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "input.csv").write_text("x\n1\n", encoding="utf-8")
     settings: dict[str, Any] = {
         "max_execution_output_bytes": 256 * 1024,
         "max_execution_output_files": 50,
         "min_free_disk_bytes": 0,
     }
-    runtime = build_runtime(tmp_path, workspace, **(settings | overrides))
-    session = runtime.sessions.add(
-        AnalysisSession(workspace_root=str(workspace), mode=SessionMode.PERMISSIVE)
-    )
-    return runtime, session, workspace
+    runtime = build_runtime(tmp_path, **(settings | overrides))
+    session = add_session(runtime, {"input.csv": "x\n1\n"}, mode=SessionMode.PERMISSIVE)
+    return runtime, session, runtime.settings.allowed_workspace_roots[0]
 
 
 _ONE_LARGE_FILE = """

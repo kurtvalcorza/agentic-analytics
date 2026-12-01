@@ -15,7 +15,7 @@ import pyarrow.parquet as pq
 import pytest
 from _dataplane import profile_request
 
-from _runtime_factory import build_runtime
+from _runtime_factory import add_session, build_runtime
 from agentic_analytics.dataplane import DataPlaneClient, DataPlaneError
 from agentic_analytics.dataplane.requests import QueryRequest, SourceView
 from agentic_analytics.models import AnalysisSession, ExecutionStatus, SessionMode
@@ -26,14 +26,9 @@ from agentic_analytics.settings import Settings
 
 
 def _runtime(tmp_path: Path, **overrides: Any) -> tuple[Runtime, AnalysisSession, Path]:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "data.csv").write_text("value\n1\n2\n3\n", encoding="utf-8")
-    runtime = build_runtime(tmp_path, workspace, **overrides)
-    session = runtime.sessions.add(
-        AnalysisSession(workspace_root=str(workspace), mode=SessionMode.PERMISSIVE)
-    )
-    return runtime, session, workspace
+    runtime = build_runtime(tmp_path, **overrides)
+    session = add_session(runtime, {"data.csv": "value\n1\n2\n3\n"}, mode=SessionMode.PERMISSIVE)
+    return runtime, session, runtime.settings.allowed_workspace_roots[0]
 
 
 def _assert_server_still_works(runtime: Runtime, session: AnalysisSession) -> None:

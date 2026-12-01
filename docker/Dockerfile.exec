@@ -45,6 +45,13 @@ RUN python -m pip install --no-cache-dir --require-hashes --no-deps --only-binar
     && rm /tmp/requirements-exec.txt \
     && python -m pip uninstall --yes pip
 
+# Record what this image was built from (R9). Local test runs compare it with the checkout and
+# refuse a stale agentic-analytics-exec:test image instead of testing old code. The files are
+# bind-mounted for this step only, so they add no layer to the image.
+RUN --mount=type=bind,source=docker/Dockerfile.exec,target=/tmp/build-inputs/Dockerfile.exec \
+    --mount=type=bind,source=uv.lock,target=/tmp/build-inputs/uv.lock \
+    cd /tmp/build-inputs && sha256sum Dockerfile.exec uv.lock > /etc/agentic-analytics-build-inputs
+
 # Fixed unprivileged identity for running the image by hand. The backend always passes an
 # explicit non-root --user (the server's own uid:gid, or docker_user) and refuses uid 0.
 RUN groupadd --gid 10001 analytics \
