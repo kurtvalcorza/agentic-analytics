@@ -173,7 +173,13 @@ class ExecutionService:
             source_attestation=SourceAttestation.DECLARED,
             started_at=started_at,
             completed_at=completed_at,
-            runtime=result.runtime,
+            # Record which backend ran this code and whether it is a conformant sandbox, so the
+            # execution's (non-)conformance travels with its provenance (R-C).
+            runtime={
+                **result.runtime,
+                "backend": self.backend.name,
+                "backend_conformant": self.backend.conformant,
+            },
             stdout_preview=stdout,
             stderr_preview=stderr,
             truncated=(
@@ -209,6 +215,10 @@ class ExecutionService:
             source_fingerprints=source_fingerprints,
             started_at=started_at,
             completed_at=datetime.now(UTC),
+            runtime={
+                "backend": self.backend.name,
+                "backend_conformant": self.backend.conformant,
+            },
             artifact_ids=[
                 artifact.id
                 for artifact in self.artifacts.repository.list(session.id)

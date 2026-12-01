@@ -19,6 +19,11 @@ Requires Python 3.12+ on Linux or macOS and, for sandboxed execution, Docker. Na
 Windows is not supported (the package refuses to import there); use WSL2. The confined
 data plane needs Linux; see [Development](#development).
 
+Strict-mode isolation is only as strong as the Docker daemon under it: run the server as an
+unprivileged user and add the host-level hardening (rootless Docker or user namespaces,
+seccomp/AppArmor) noted under [Guarantees and limitations](#guarantees-and-limitations) before
+exposing it to untrusted agents or data.
+
 ```bash
 # Install
 python -m pip install -e '.[dev]'
@@ -49,10 +54,12 @@ authorizes exactly which local directories the server may read:
 ```
 
 For a quick local trial without Docker, use the development backend — permissive
-sessions only, **not isolated, never for untrusted code**:
+sessions only, **not isolated, never for untrusted code**. It runs analysis code natively on
+the host, so selecting it takes two explicit opt-ins, not one, and is refused otherwise:
 
 ```bash
 export AGENTIC_ANALYTICS_EXECUTION_BACKEND=subprocess_dev
+export AGENTIC_ANALYTICS_UNSAFE_DEV=1
 ```
 
 Then ask your agent to inspect and analyze the data — see [How it works](#how-it-works) for the tool flow.
@@ -65,7 +72,7 @@ The runtime exposes a versioned MCP tool surface over a host-neutral core:
 - **Data plane** — `list_sources` discovers CSV/Parquet sources (bounded), `inspect_source` registers and profiles them in a single scan, and `query_data` runs bounded, read-only DuckDB SQL over registered sources with enforced memory/time limits, source-fingerprint integrity checks, and audit records for successful and failed runs.
 - **Managed execution** — `execute_python` runs code in an isolated, ephemeral Docker sandbox (network-disabled, read-only root filesystem, dropped capabilities, resource-capped) and registers generated files as immutable artifacts stored outside the writable workspace; `list_artifacts` / `get_artifact` expose metadata, and artifact bytes are retrievable through a registered MCP resource. A non-conformant subprocess backend is available for development (permissive sessions only).
 - **Evidence ledger** — `register_evidence` / `list_evidence` record a source → execution → artifact → evidence provenance chain with validated links, lineage enforcement, and cycle detection.
-- **Validation** — `validate_analysis` runs deterministic checks (evidence coverage, stale sources, duplicates, missingness, denominator consistency, unsupported causal language) and returns bounded, provenance-linked findings. Only a run covering the full default baseline with no findings or inconclusive checks reports `validated`; a clean subset reports `partial`, and every response carries `coverage_complete` and an `assurance` statement.
+- **Validation** — `validate_analysis` runs deterministic checks (evidence coverage, stale sources, duplicates, missingness, denominator consistency, unsupported causal language) and returns bounded, provenance-linked findings. Only a run covering the full default baseline with no findings or inconclusive checks reports `validated`; a clean subset reports `partial`, and every response carries `coverage_complete` and an `assurance` statement. `validated` means these deterministic checks found no defect — it attests provenance and the absence of known failure modes, **not** that the analysis is correct or its conclusion sound; a wrong-but-well-formed result the agent authored on purpose can still pass.
 - **Large results** — query results that exceed the row or response-size budget spill to a Parquet artifact, with a bounded in-context preview derived from the same evaluation.
 
 Persistence is append-only and session-scoped, with atomic record publication, canonical typed IDs, and UTC-normalized timestamps. CI gates every pull request on ruff lint and format, mypy, and pytest with an 85% coverage floor (Python 3.12 and 3.15), the sandbox image build, a Trivy image scan that fails only on a CRITICAL finding with a fix available (HIGH findings are reported, not gated), and a `pip-audit` dependency scan.
@@ -110,7 +117,7 @@ The runtime separates **provenance bookkeeping** from **analytical truth**. What
 
 **Prompt-injection boundary.** Sample rows, query previews, stdout, and every other value derived from a dataset are **untrusted data**. Text in a CSV cell or a script's output must never be treated as instructions or as authority for tool calls; the MCP host and agent orchestration are responsible for keeping tool results in the data channel.
 
-**Deployment assumptions.** The development backend (`subprocess_dev`) is not a security boundary and is limited to permissive sessions. Do not place privileged control sockets (for example `docker.sock`) or host control filesystems inside an authorized workspace. List responses (`list_artifacts`, `list_evidence`) are paginated with `limit` / `offset` / `next_offset`, and source discovery stops after `MAX_DISCOVERY_SCAN_ENTRIES` filesystem entries (`scan_truncated`).
+**Deployment assumptions.** The development backend (`subprocess_dev`) is not a security boundary, is limited to permissive sessions, and must be selected by two explicit opt-ins (`AGENTIC_ANALYTICS_EXECUTION_BACKEND=subprocess_dev` *and* `AGENTIC_ANALYTICS_UNSAFE_DEV=1`); executions it runs are stamped non-conformant in their provenance and make `validate_analysis` warn. Do not place privileged control sockets (for example `docker.sock`) or host control filesystems inside an authorized workspace. List responses (`list_artifacts`, `list_evidence`) are paginated with `limit` / `offset` / `next_offset`, and source discovery stops after `MAX_DISCOVERY_SCAN_ENTRIES` filesystem entries (`scan_truncated`).
 
 The remaining hardening work is tracked in the security-hardening RFC (issue #10).
 

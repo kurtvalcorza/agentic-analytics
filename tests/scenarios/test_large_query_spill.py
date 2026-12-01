@@ -29,6 +29,7 @@ async def test_large_query_returns_preview_and_spill_artifact(tmp_path: Path) ->
             state_dir=tmp_path / "state",
             allowed_workspace_roots=[workspace],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
             max_query_rows=5,
         )
     )

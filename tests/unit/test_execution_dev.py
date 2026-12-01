@@ -22,6 +22,7 @@ def _service(tmp_path: Path) -> tuple[ExecutionService, AnalysisSession]:
         state_dir=tmp_path / "state",
         allowed_workspace_roots=[workspace],
         execution_backend="subprocess_dev",
+        unsafe_dev=True,
     )
     service = ExecutionService(
         SubprocessDevBackend(),
@@ -45,6 +46,15 @@ def test_dev_backend_executes_only_permissive_sessions(tmp_path: Path) -> None:
         service.execute_python(strict, "print('no')", timeout_seconds=5)
 
 
+def test_dev_backend_execution_is_stamped_non_conformant(tmp_path: Path) -> None:
+    # The execution record must carry which backend ran it and that it is not a conformant
+    # sandbox, so the (non-)conformance travels with the execution's provenance (R-C).
+    service, permissive = _service(tmp_path)
+    record = service.execute_python(permissive, "print(2 + 2)", timeout_seconds=5)
+    assert record.runtime["backend"] == "subprocess_dev"
+    assert record.runtime["backend_conformant"] is False
+
+
 class _FailingBackend:
     name = "failing"
     conformant = True
@@ -66,6 +76,7 @@ def test_backend_failure_persists_failed_record(tmp_path: Path) -> None:
         state_dir=tmp_path / "state",
         allowed_workspace_roots=[workspace],
         execution_backend="subprocess_dev",
+        unsafe_dev=True,
     )
     executions = ExecutionRepository(settings.state_dir)
     service = ExecutionService(

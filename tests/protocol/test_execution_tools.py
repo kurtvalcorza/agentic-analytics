@@ -15,6 +15,7 @@ async def test_execution_tool_schemas_are_host_neutral(tmp_path: Path) -> None:
             state_dir=tmp_path / "state",
             allowed_workspace_roots=[workspace],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
         )
     )
     tools = {tool.name: tool for tool in await server.list_tools()}

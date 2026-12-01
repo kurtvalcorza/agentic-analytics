@@ -16,6 +16,7 @@ async def test_evidence_tools_trace_source_execution_and_interpretation(tmp_path
             state_dir=tmp_path / "state",
             allowed_workspace_roots=[workspace],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
         )
     )
 

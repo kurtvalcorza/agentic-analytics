@@ -137,6 +137,11 @@ class ValidationService:
                 checks_run.append(validator.name)
             all_findings.extend(result.findings)
 
+        # Always-on provenance guard (R-C): independent of the selected checks, so it cannot be
+        # deselected and does not alter baseline coverage. It keeps a run whose evidence rests on
+        # a non-conformant, host-native execution from ever reading as a clean "validated".
+        all_findings.extend(self._provenance_conformance_findings(session, evidence))
+
         persisted = [self.findings.add(finding) for finding in all_findings]
         severities = {finding.severity for finding in persisted}
         if ValidationSeverity.BLOCKING in severities:
@@ -168,3 +173,41 @@ class ValidationService:
             )
         )
         return run, persisted
+
+    def _provenance_conformance_findings(
+        self, session: AnalysisSession, evidence: list[EvidenceItem]
+    ) -> list[ValidationFinding]:
+        """Warn when evidence derives from a non-conformant (host-native dev) execution.
+
+        Strict sessions refuse a non-conformant backend at execution time, so such an execution
+        can only appear in a permissive session. Records predating backend stamping, and runs on
+        the conformant Docker backend, carry no ``backend_conformant: False`` and are not flagged.
+        """
+
+        execution_ids = {eid for item in evidence for eid in item.execution_ids}
+        flagged = sorted(
+            eid
+            for eid in execution_ids
+            if self.executions.get(session.id, eid).runtime.get("backend_conformant") is False
+        )
+        if not flagged:
+            return []
+        return [
+            ValidationFinding(
+                session_id=session.id,
+                code="NON_CONFORMANT_EXECUTION_BACKEND",
+                severity=ValidationSeverity.WARNING,
+                message=(
+                    "Evidence derives from execution(s) run on a non-conformant, host-native "
+                    "development backend (subprocess_dev), which provides no sandbox isolation, "
+                    "so the output is not independently trustworthy."
+                ),
+                entity_refs=[{"type": "execution", "id": eid} for eid in flagged],
+                check="backend_conformance",
+                details={"executions": flagged},
+                remediation=(
+                    "Re-run the analysis under the managed Docker backend (strict mode) before "
+                    "relying on these results."
+                ),
+            )
+        ]

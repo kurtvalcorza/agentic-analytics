@@ -229,7 +229,7 @@ def test_server_process_never_imports_duckdb(tmp_path: Path) -> None:
         runtime = Runtime.create(Settings(
             state_dir=Path({str(tmp_path / "state")!r}),
             allowed_workspace_roots=[workspace],
-            execution_backend="subprocess_dev",
+            execution_backend="subprocess_dev", unsafe_dev=True,
         ))
         session = runtime.sessions.add(
             AnalysisSession(workspace_root=str(workspace), mode=SessionMode.PERMISSIVE)
