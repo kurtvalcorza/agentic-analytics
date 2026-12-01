@@ -150,14 +150,36 @@ class SandboxPolicy:
         }
 
     @classmethod
-    def from_json(cls, value: dict[str, Any]) -> SandboxPolicy:
+    def from_json(cls, value: Any) -> SandboxPolicy:
+        """Decode strictly (R6).
+
+        A missing or renamed field must not silently drop a restriction or fall back to a
+        default mode.
+        """
+
+        if not isinstance(value, dict) or set(value) != _POLICY_FIELDS:
+            raise ValueError(f"sandbox policy fields must be {sorted(_POLICY_FIELDS)}")
+        mode = value["mode"]
+        if mode not in _POLICY_MODES:
+            raise ValueError(f"sandbox mode must be one of {sorted(_POLICY_MODES)}")
+
+        def paths(key: str) -> tuple[str, ...]:
+            items = value[key]
+            if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+                raise ValueError(f"sandbox {key} must be a list of strings")
+            return tuple(items)
+
         return cls(
-            mode=str(value.get("mode", "auto")),
-            read_files=tuple(str(item) for item in value.get("read_files", ())),
-            write_dirs=tuple(str(item) for item in value.get("write_dirs", ())),
-            read_dirs=tuple(str(item) for item in value.get("read_dirs", ())),
-            protected_roots=tuple(str(item) for item in value.get("protected_roots", ())),
+            mode=mode,
+            read_files=paths("read_files"),
+            write_dirs=paths("write_dirs"),
+            read_dirs=paths("read_dirs"),
+            protected_roots=paths("protected_roots"),
         )
+
+
+_POLICY_FIELDS = frozenset({"mode", "read_files", "write_dirs", "read_dirs", "protected_roots"})
+_POLICY_MODES = frozenset({"auto", "required", "off"})
 
 
 def _libc() -> ctypes.CDLL:

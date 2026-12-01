@@ -1,10 +1,14 @@
-"""Typed requests from the server to the data-plane worker (C10).
+"""The typed protocol between the server and the data-plane worker (C10, R5, R6).
 
 One dataclass per operation is shared by both ends: the server builds it, the client turns it
 into the JSON sent on the worker's stdin, and the worker decodes and validates it before
-dispatch. Each request names the files it reads (:meth:`read_paths`) and the directories it
-writes (:meth:`write_dirs`), and the sandbox grants are built from those methods alone, so a
-new payload key can never widen or narrow what the worker may touch by accident.
+dispatch. The envelope around it (OS limits, sandbox policy, parent binding) and the result
+coming back are decoded just as strictly: a missing, unknown or mistyped field is an error,
+never a silent default.
+
+Each request names the files it reads (:meth:`read_paths`) and the directories it writes
+(:meth:`write_dirs`), and the sandbox grants are built from those methods alone, so a new
+payload key can never widen or narrow what the worker may touch by accident.
 
 Standard library only: the worker imports this before DuckDB, and it must stay importable in
 the confined process.
@@ -18,7 +22,11 @@ from typing import Any, ClassVar, Self
 
 
 class RequestError(ValueError):
-    """A worker request is malformed: missing, unknown or mistyped fields."""
+    """A worker message is malformed: missing, unknown or mistyped fields.
+
+    Raised for requests and envelopes (the worker answers ``invalid_request``) and for
+    results (the client raises ``DataPlaneError("internal", "MalformedResponse")``).
+    """
 
 
 # --- strict field readers -------------------------------------------------------------------
@@ -91,6 +99,27 @@ def _optional_int(data: dict[str, Any], key: str) -> int | None:
 
 def _optional_str(data: dict[str, Any], key: str) -> str | None:
     return None if data.get(key) is None else _str(data, key)
+
+
+def _count(data: dict[str, Any], key: str) -> int:
+    value = _int(data, key)
+    if value < 0:
+        raise RequestError(f"{key} must not be negative")
+    return value
+
+
+def _list(data: dict[str, Any], key: str) -> list[Any]:
+    value = data[key]
+    if not isinstance(value, list):
+        raise RequestError(f"{key} must be a list")
+    return value
+
+
+def _str_list(data: dict[str, Any], key: str) -> list[str]:
+    value = _list(data, key)
+    if not all(isinstance(item, str) for item in value):
+        raise RequestError(f"{key} must be a list of strings")
+    return value
 
 
 def _absolute(data: dict[str, Any], key: str) -> str:
@@ -335,6 +364,220 @@ class TableStatsRequest:
             null_counts=_bool(data, "null_counts"),
             distinct=_bool(data, "distinct"),
             duplicate_keys=tuple(keys),
+        )
+
+
+# --- envelope (R6) ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OsLimits:
+    """POSIX resource limits the worker applies to itself before DuckDB is imported."""
+
+    address_space_bytes: int
+    cpu_seconds: int
+    max_file_bytes: int
+    max_open_files: int
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "address_space_bytes": self.address_space_bytes,
+            "cpu_seconds": self.cpu_seconds,
+            "max_file_bytes": self.max_file_bytes,
+            "max_open_files": self.max_open_files,
+        }
+
+    @classmethod
+    def from_json(cls, value: Any) -> OsLimits:
+        data = _object(value, "os_limits")
+        _keys(
+            data,
+            "os_limits",
+            {"address_space_bytes", "cpu_seconds", "max_file_bytes", "max_open_files"},
+        )
+        limits = {key: _count(data, key) for key in data}
+        if 0 in limits.values():
+            raise RequestError("os_limits must all be positive")
+        return cls(**limits)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ParentBinding:
+    """The server process the worker must not outlive."""
+
+    pid: int
+    pdeathsig: bool
+
+    def to_json(self) -> dict[str, Any]:
+        return {"pid": self.pid, "pdeathsig": self.pdeathsig}
+
+    @classmethod
+    def from_json(cls, value: Any) -> ParentBinding:
+        data = _object(value, "parent")
+        _keys(data, "parent", {"pid", "pdeathsig"})
+        pid = _int(data, "pid")
+        if pid <= 0:
+            raise RequestError("parent pid must be positive")
+        if not isinstance(data["pdeathsig"], bool):
+            raise RequestError("pdeathsig must be a boolean")
+        return cls(pid=pid, pdeathsig=data["pdeathsig"])
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Envelope:
+    """Everything on the worker's stdin.
+
+    The payload and the sandbox policy stay JSON here: the worker decodes the policy
+    (``sandbox.SandboxPolicy.from_json``) before confining itself, and the payload
+    (:func:`decode_request`) after.
+    """
+
+    op: str
+    payload: dict[str, Any]
+    os_limits: OsLimits
+    sandbox: dict[str, Any]
+    parent: ParentBinding
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "op": self.op,
+            "payload": self.payload,
+            "os_limits": self.os_limits.to_json(),
+            "sandbox": self.sandbox,
+            "parent": self.parent.to_json(),
+        }
+
+    @classmethod
+    def from_json(cls, value: Any) -> Envelope:
+        data = _object(value, "request")
+        _keys(data, "request", {"op", "payload", "os_limits", "sandbox", "parent"})
+        return cls(
+            op=_str(data, "op"),
+            payload=_object(data["payload"], "payload"),
+            os_limits=OsLimits.from_json(data["os_limits"]),
+            sandbox=_object(data["sandbox"], "sandbox"),
+            parent=ParentBinding.from_json(data["parent"]),
+        )
+
+
+# --- results (R5) ----------------------------------------------------------------------------
+# Decoded by the client against the request that produced them, so every field the request
+# asked for must be present. A malformed result becomes a DataPlaneError inside the caller's
+# failure path instead of a KeyError outside it.
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class QueryResult:
+    columns: list[str]
+    rows: list[list[Any]]
+    materialized: int
+    truncated: bool
+    spill_capped: bool
+    spilled: bool
+
+    @classmethod
+    def from_json(cls, value: Any) -> QueryResult:
+        data = _object(value, "query result")
+        _keys(
+            data,
+            "query result",
+            {"columns", "rows", "materialized", "truncated", "spill_capped", "spilled"},
+        )
+        rows = _list(data, "rows")
+        if not all(isinstance(row, list) for row in rows):
+            raise RequestError("rows must be a list of lists")
+        result = cls(
+            columns=_str_list(data, "columns"),
+            rows=rows,
+            materialized=_count(data, "materialized"),
+            truncated=_bool(data, "truncated"),
+            spill_capped=_bool(data, "spill_capped"),
+            spilled=_bool(data, "spilled"),
+        )
+        # Relied on by clients: an incomplete result always has a truncated preview.
+        if result.spill_capped and not result.truncated:
+            raise RequestError("a spill-capped result must have a truncated preview")
+        return result
+
+
+_PROFILE_FIELDS = {
+    "schema",
+    "row_count",
+    "null_counts",
+    "duplicate_row_count",
+    "sample",
+    "sample_truncated",
+    "profile_truncated",
+}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProfileResult:
+    schema: list[dict[str, Any]]
+    # Stored on the source as is, so it stays JSON; its fields are checked here.
+    profile: dict[str, Any]
+
+    @classmethod
+    def from_json(cls, value: Any) -> ProfileResult:
+        data = _object(value, "profile result")
+        _keys(data, "profile result", {"schema", "profile"})
+        schema = _list(data, "schema")
+        if not all(isinstance(column, dict) for column in schema):
+            raise RequestError("schema must be a list of objects")
+        profile = _object(data["profile"], "profile")
+        _keys(profile, "profile", _PROFILE_FIELDS)
+        _list(profile, "schema")
+        _list(profile, "sample")
+        _object(profile["null_counts"], "null_counts")
+        for key in ("row_count", "duplicate_row_count"):
+            _count(profile, key)
+        for key in ("sample_truncated", "profile_truncated"):
+            _bool(profile, key)
+        return cls(schema=schema, profile=profile)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TableStats:
+    columns: list[str]
+    total: int
+    null_counts: dict[str, int] | None = None
+    distinct: int | None = None
+    duplicate_key_rows: int | None = None
+    unknown_keys: tuple[str, ...] = ()
+
+    @classmethod
+    def from_json(cls, value: Any, request: TableStatsRequest) -> TableStats:
+        data = _object(value, "table_stats result")
+        required = {"columns", "total"}
+        if request.null_counts:
+            required.add("null_counts")
+        if request.distinct:
+            required.add("distinct")
+        _keys(
+            data,
+            "table_stats result",
+            required,
+            {"null_counts", "distinct", "duplicate_key_rows", "unknown_keys"},
+        )
+        columns = _str_list(data, "columns")
+        null_counts = None
+        if "null_counts" in data:
+            counts = _object(data["null_counts"], "null_counts")
+            if set(counts) != set(columns):
+                raise RequestError("null_counts must cover exactly the columns")
+            null_counts = {column: _count(counts, column) for column in columns}
+        unknown = tuple(_str_list(data, "unknown_keys")) if "unknown_keys" in data else ()
+        if request.duplicate_keys and not unknown and "duplicate_key_rows" not in data:
+            raise RequestError("table_stats result is missing duplicate_key_rows")
+        return cls(
+            columns=columns,
+            total=_count(data, "total"),
+            null_counts=null_counts,
+            distinct=_count(data, "distinct") if "distinct" in data else None,
+            duplicate_key_rows=(
+                _count(data, "duplicate_key_rows") if "duplicate_key_rows" in data else None
+            ),
+            unknown_keys=unknown,
         )
 
 

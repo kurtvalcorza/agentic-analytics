@@ -26,6 +26,9 @@ QUOTA_EXHAUSTED_FREE_DIVISOR = 100
 
 MAX_OUTPUT_CHARS = 65536
 
+# Open file descriptors allowed to one data-plane worker (RLIMIT_NOFILE).
+DATA_PLANE_MAX_OPEN_FILES = 256
+
 # Budget for bytes/files one execution may add to its writable workspace, plus a host
 # free-space reserve.
 MAX_EXECUTION_OUTPUT_BYTES = 512 * MIB

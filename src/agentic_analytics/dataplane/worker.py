@@ -34,23 +34,21 @@ _MAX_REQUEST_BYTES = 16 * 1024 * 1024
 _MAX_MESSAGE_CHARS = 2000
 
 
-def _apply_limits(limits: dict[str, Any]) -> None:
+def _apply_limits(limits: wire.OsLimits) -> None:
     try:
         import resource
     except ImportError:  # pragma: no cover - non-POSIX hosts
         return
 
-    def setlimit(kind: int, value: int | None) -> None:
-        if value is None:
-            return
+    def setlimit(kind: int, value: int) -> None:
         _, hard = resource.getrlimit(kind)
         target = value if hard == resource.RLIM_INFINITY else min(value, hard)
         resource.setrlimit(kind, (target, target))
 
-    setlimit(resource.RLIMIT_AS, limits.get("address_space_bytes"))
-    setlimit(resource.RLIMIT_CPU, limits.get("cpu_seconds"))
-    setlimit(resource.RLIMIT_FSIZE, limits.get("max_file_bytes"))
-    setlimit(resource.RLIMIT_NOFILE, limits.get("max_open_files"))
+    setlimit(resource.RLIMIT_AS, limits.address_space_bytes)
+    setlimit(resource.RLIMIT_CPU, limits.cpu_seconds)
+    setlimit(resource.RLIMIT_FSIZE, limits.max_file_bytes)
+    setlimit(resource.RLIMIT_NOFILE, limits.max_open_files)
     setlimit(resource.RLIMIT_CORE, 0)
     if hasattr(signal, "SIGXFSZ"):
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
@@ -130,22 +128,42 @@ def _respond(payload: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+def _reject(exc: Exception) -> int:
+    """Answer a malformed request with fixed text; the detail goes to stderr only."""
+
+    sys.stderr.write(f"invalid_request: {exc}\n"[:_MAX_MESSAGE_CHARS])
+    sys.stderr.flush()
+    _respond(
+        {
+            "error": {
+                "category": "invalid_request",
+                "type": type(exc).__name__,
+                "message": _FIXED_MESSAGES["invalid_request"],
+            }
+        }
+    )
+    return 2
+
+
 def main() -> int:
     raw = sys.stdin.buffer.read(_MAX_REQUEST_BYTES + 1)
     if len(raw) > _MAX_REQUEST_BYTES:
         _respond({"error": {"category": "internal", "type": "RequestTooLarge", "message": ""}})
         return 2
-    request = json.loads(raw)
+    try:
+        # The whole envelope is decoded strictly before anything is applied (R6): a missing or
+        # renamed field is refused, never read as "no limit" or "default sandbox".
+        envelope = wire.Envelope.from_json(json.loads(raw))
+        policy = sandbox.SandboxPolicy.from_json(envelope.sandbox)
+    except ValueError as exc:  # also json.JSONDecodeError and wire.RequestError
+        return _reject(exc)
     # Limits first, before DuckDB is imported or any source byte is read.
-    _apply_limits(request.get("os_limits", {}))
-    parent = request.get("parent", {})
-    parent_pid = parent.get("pid")
-    death_signal_armed = sandbox.bind_to_parent(
-        parent_pid, pdeathsig=bool(parent.get("pdeathsig", True))
-    )
+    _apply_limits(envelope.os_limits)
+    parent_pid = envelope.parent.pid
+    death_signal_armed = sandbox.bind_to_parent(parent_pid, pdeathsig=envelope.parent.pdeathsig)
     try:
         # Privilege isolation next, still single-threaded and before DuckDB is imported.
-        sandbox.enter(sandbox.SandboxPolicy.from_json(request.get("sandbox", {})))
+        sandbox.enter(policy)
     except (sandbox.SandboxUnavailable, OSError) as exc:
         # The detail can name server paths, so the response carries fixed text; the detail goes
         # to stderr (drained, not returned) for anyone running the worker by hand.
@@ -165,20 +183,9 @@ def main() -> int:
         sandbox.start_parent_watchdog(parent_pid)
     try:
         # Validated before dispatch (C10): a malformed request never reaches DuckDB.
-        decoded = wire.decode_request(request.get("op"), request.get("payload"))
+        decoded = wire.decode_request(envelope.op, envelope.payload)
     except wire.RequestError as exc:
-        sys.stderr.write(f"invalid_request: {exc}\n"[:_MAX_MESSAGE_CHARS])
-        sys.stderr.flush()
-        _respond(
-            {
-                "error": {
-                    "category": "invalid_request",
-                    "type": type(exc).__name__,
-                    "message": _FIXED_MESSAGES["invalid_request"],
-                }
-            }
-        )
-        return 2
+        return _reject(exc)
     try:
         from .engine import OPERATIONS
 

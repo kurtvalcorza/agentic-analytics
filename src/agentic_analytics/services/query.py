@@ -9,7 +9,7 @@ from typing import Any, NamedTuple
 from uuid import uuid4
 
 from agentic_analytics.dataplane import DataPlaneClient, DataPlaneError
-from agentic_analytics.dataplane.requests import QueryRequest, SourceView
+from agentic_analytics.dataplane.requests import QueryRequest, QueryResult, SourceView
 from agentic_analytics.ids import EntityType, new_id
 from agentic_analytics.integrity import fingerprint_file
 from agentic_analytics.models import (
@@ -213,33 +213,33 @@ class QueryService:
 
         started = datetime.now(UTC)
         try:
-            outcome = self.data_plane.call(
+            outcome = self.data_plane.query(
                 request,
                 deadline_seconds=_WORKER_PHASES * self.settings.query_timeout_seconds,
             )
             # Invariant relied on by clients: an incomplete result always has a truncated
-            # preview and (unless require_complete refused it) a published, capped artifact.
-            spill_capped = bool(outcome["spill_capped"])
-            assert bool(outcome["truncated"]) or not spill_capped
+            # preview (QueryResult refuses one without, as a DataPlaneError, so the failure is
+            # audited below) and, unless require_complete refused it, a capped artifact.
+            spill_capped = outcome.spill_capped
             if spill_capped and require_complete:
                 raise QueryExecutionError(
                     f"query result exceeds max_spill_rows ({spill_cap}); refusing to produce a "
                     "partial result because require_complete was set. Aggregate or filter the "
                     "query, or raise AGENTIC_ANALYTICS_MAX_SPILL_ROWS."
                 )
-            artifact_rows = min(int(outcome["materialized"]), spill_cap)
+            artifact_rows = min(outcome.materialized, spill_cap)
             artifact_id = (
                 self._register_spill(
                     session.id,
                     execution_id,
                     spill_path,
                     source_ids,
-                    preview_rows=len(outcome["rows"]),
+                    preview_rows=len(outcome.rows),
                     artifact_rows=artifact_rows,
                     spill_capped=spill_capped,
                     spill_cap=spill_cap,
                 )
-                if outcome["spilled"]
+                if outcome.spilled
                 else None
             )
         except (DataPlaneError, ArtifactLimitError, QueryExecutionError) as exc:
@@ -269,12 +269,12 @@ class QueryService:
             completed_at=datetime.now(UTC),
             runtime=self._runtime(),
             result_preview={
-                "columns": outcome["columns"],
-                "rows": outcome["rows"],
+                "columns": outcome.columns,
+                "rows": outcome.rows,
                 "result_complete": not spill_capped,
                 "spill_truncated": spill_capped,
             },
-            truncated=bool(outcome["truncated"]),
+            truncated=outcome.truncated,
             artifact_ids=[artifact_id] if artifact_id is not None else [],
         )
         self.executions.add(execution)
@@ -380,13 +380,13 @@ class QueryService:
     @staticmethod
     def _build_result(
         execution_id: str,
-        outcome: dict[str, Any],
+        outcome: QueryResult,
         artifact_id: str | None,
         artifact_rows: int,
         spill_cap: int,
     ) -> dict[str, Any]:
-        rows: list[list[Any]] = outcome["rows"]
-        spill_capped = bool(outcome["spill_capped"])
+        rows = outcome.rows
+        spill_capped = outcome.spill_capped
         completeness_note = (
             f"Result exceeded max_spill_rows ({spill_cap}); the artifact holds only "
             f"{artifact_rows} rows, an arbitrary subset unless the query has a total "
@@ -396,17 +396,17 @@ class QueryService:
         )
         return {
             "execution_id": execution_id,
-            "columns": outcome["columns"],
+            "columns": outcome.columns,
             "rows": rows,
             "row_count_returned": len(rows),
-            "truncated": bool(outcome["truncated"]),
+            "truncated": outcome.truncated,
             "artifact_id": artifact_id,
             # Full-result completeness, distinct from preview truncation.
             "result_complete": not spill_capped,
             "spill_truncated": spill_capped,
             "max_spill_rows": spill_cap,
             "artifact_row_count": artifact_rows if artifact_id is not None else None,
-            "result_row_count": None if spill_capped else int(outcome["materialized"]),
+            "result_row_count": None if spill_capped else outcome.materialized,
             "completeness_note": completeness_note,
             "source_attestation": SourceAttestation.ENFORCED.value,
         }
