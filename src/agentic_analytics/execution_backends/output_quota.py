@@ -57,7 +57,7 @@ import tarfile
 import tempfile
 import unicodedata
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import IO
@@ -74,6 +74,8 @@ VERDICT_MAX_BYTES = 65536
 TAR_OVERHEAD_FACTOR = 2
 TAR_OVERHEAD_BYTES = 1024 * 1024
 DEFAULT_MAX_MEMBERS = limits.MAX_EXECUTION_OUTPUT_FILES
+# Bytes the copy-out may write between two host free-space checks (R2).
+FREE_SPACE_CHECK_BYTES = 8 * 1024 * 1024
 # Outputs are staged under this name inside outputs/ and moved into place only when the whole
 # archive has been written. Archive members may not use the prefix.
 STAGING_PREFIX = ".agentic-analytics-staging-"
@@ -108,6 +110,10 @@ class OutputArchiveError(RuntimeError):
     """
 
 
+class OutputSpaceError(OutputArchiveError):
+    """Copying outputs out would take the host below its free-space reserve (R2)."""
+
+
 @dataclass(frozen=True, slots=True)
 class Verdict:
     exit_code: int | None
@@ -138,16 +144,55 @@ def parse_verdict(raw: str, key: str) -> Verdict | None:
         return None
 
 
-def read_capped(stream: IO[bytes], sink: IO[bytes], cap: int) -> bool:
-    """Copy ``stream`` into ``sink``; return False (and stop) past ``cap`` bytes."""
+def read_capped(
+    stream: IO[bytes],
+    sink: IO[bytes],
+    cap: int,
+    *,
+    check_space: Callable[[], None] | None = None,
+) -> bool:
+    """Copy ``stream`` into ``sink``; return False (and stop) past ``cap`` bytes.
+
+    ``check_space`` (R2) runs before the first write, after every ``FREE_SPACE_CHECK_BYTES``
+    written and at the end; it raises :class:`OutputSpaceError` to stop the copy. Between two
+    checks the copy can overshoot by that many bytes, which the free-space reserve absorbs.
+    """
 
     total = 0
+    unchecked = 0
+    if check_space is not None:
+        check_space()
     for chunk in iter(lambda: stream.read(65536), b""):
         total += len(chunk)
         if total > cap:
             return False
         sink.write(chunk)
+        unchecked += len(chunk)
+        if check_space is not None and unchecked >= FREE_SPACE_CHECK_BYTES:
+            unchecked = 0
+            check_space()
+    if check_space is not None:
+        check_space()
     return True
+
+
+def require_free_space(needs: Iterable[tuple[Path, int]], min_free_bytes: int) -> None:
+    """Raise :class:`OutputSpaceError` unless every filesystem keeps ``min_free_bytes`` free
+    after receiving the bytes listed for it. Needs on the same device are added together."""
+
+    by_device: dict[int, tuple[Path, int]] = {}
+    for path, amount in needs:
+        device = os.stat(path).st_dev
+        where, total = by_device.get(device, (path, 0))
+        by_device[device] = (where, total + amount)
+    for where, amount in by_device.values():
+        free = shutil.disk_usage(where).free
+        if free - amount < min_free_bytes:
+            # No path in the message: it reaches the client as the run's stderr.
+            raise OutputSpaceError(
+                f"copying outputs out needs {amount} bytes on the host, which has {free} "
+                f"free and keeps a {min_free_bytes}-byte reserve; outputs were discarded"
+            )
 
 
 def member_parts(name: str) -> tuple[str, ...]:
@@ -375,6 +420,7 @@ def extract_outputs(
     *,
     max_members: int = DEFAULT_MAX_MEMBERS,
     restore_dir: Path | None = None,
+    min_free_bytes: int = 0,
 ) -> list[Path]:
     """Validate the whole archive, stage it, then move it under ``destination``.
 
@@ -386,7 +432,9 @@ def extract_outputs(
     Returns every file and directory this call *created* (files it replaced are not
     included). ``protected`` holds ``(st_dev, st_ino)`` identities (registered read-only
     sources) that are never replaced. With ``restore_dir``, the earlier versions of replaced
-    files are kept there after a successful return, for :func:`remove_outputs`. On any error
+    files are kept there after a successful return, for :func:`remove_outputs`. With
+    ``min_free_bytes``, nothing is written unless the new files and the copies of the files
+    they replace fit while that much host space stays free (R2). On any error
     :class:`OutputArchiveError` is raised.
     """
 
@@ -407,6 +455,8 @@ def extract_outputs(
                 if not _contained(destination, destination.joinpath(*parts)):
                     raise OutputArchiveError(f"output path escapes outputs/: {member.name!r}")
                 _check_destination(destination, parts, member.isdir(), protected_ids)
+            if min_free_bytes:
+                _require_space_for(members, destination, backups, min_free_bytes)
             for member, parts in members:  # stage: nothing outside the staging directory yet
                 staged = tree.joinpath(*parts)
                 if member.isdir():
@@ -444,6 +494,27 @@ def extract_outputs(
         if stage is not None:
             shutil.rmtree(stage, ignore_errors=True)
     return created
+
+
+def _require_space_for(
+    members: list[tuple[tarfile.TarInfo, tuple[str, ...]]],
+    destination: Path,
+    backups: Path,
+    min_free_bytes: int,
+) -> None:
+    """Exact space the commit needs: staged files land on ``destination``'s filesystem (the
+    staging directory is inside it, and renames are free), and each replaced file is copied
+    to ``backups`` first."""
+
+    files = [(member, parts) for member, parts in members if member.isfile()]
+    earlier = 0
+    for _, parts in files:
+        with contextlib.suppress(OSError):
+            info = os.stat(destination.joinpath(*parts), follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode):
+                earlier += info.st_size
+    new = sum(member.size for member, _ in files)
+    require_free_space([(destination, new), (backups, earlier)], min_free_bytes)
 
 
 def remove_outputs(paths: Iterable[str], restore_dir: Path | None = None) -> None:

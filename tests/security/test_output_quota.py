@@ -19,10 +19,12 @@ from _runtime_factory import DOCKER_TEST_IMAGE, build_runtime
 from agentic_analytics.execution_backends import output_quota
 from agentic_analytics.execution_backends.output_quota import (
     OutputArchiveError,
+    OutputSpaceError,
     _members,
     extract_outputs,
     member_parts,
     parse_verdict,
+    read_capped,
 )
 from agentic_analytics.models import AnalysisSession, ExecutionStatus, SessionMode
 from agentic_analytics.runtime import Runtime
@@ -778,3 +780,70 @@ def test_remove_outputs_restores_what_a_successful_copy_out_replaced(tmp_path: P
     output_quota.remove_outputs([str(path) for path in created], restore_dir)
     assert [path.name for path in destination.iterdir()] == ["report.csv"]
     assert (destination / "report.csv").read_bytes() == b"EARLIER RUN, GOOD"
+
+
+# --- R2: the copy-out keeps the host free-space reserve ----------------------------------
+
+
+def _free(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
+    real = output_quota.shutil.disk_usage
+
+    def fake(path: Any) -> Any:
+        return real(path)._replace(free=free)
+
+    monkeypatch.setattr(output_quota.shutil, "disk_usage", fake)
+
+
+def test_extract_refuses_when_new_files_and_backups_would_cut_into_the_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = _earlier(tmp_path)  # report.csv: 17 bytes that will be backed up
+    restore_dir = tmp_path / "state" / "outputs-restore"
+    archive = _tar(_file("report.csv"), data={"report.csv": b"NEW" * 10})  # 30 bytes
+    # 30 new + 17 backed up = 47 needed on one device; 46 above the reserve is not enough.
+    _free(monkeypatch, 1000 + 46)
+
+    with pytest.raises(OutputSpaceError, match="1000-byte reserve"):
+        extract_outputs(archive, destination, QUOTA, restore_dir=restore_dir, min_free_bytes=1000)
+
+    assert (destination / "report.csv").read_bytes() == b"EARLIER RUN, GOOD"
+    assert [path.name for path in destination.iterdir()] == ["report.csv"]
+
+    _free(monkeypatch, 1000 + 47)
+    archive.seek(0)
+    extract_outputs(archive, destination, QUOTA, restore_dir=restore_dir, min_free_bytes=1000)
+    assert (destination / "report.csv").read_bytes() == b"NEW" * 10
+
+
+def test_spool_checks_free_space_as_it_writes() -> None:
+    size = 2 * output_quota.FREE_SPACE_CHECK_BYTES + 1
+    calls: list[int] = []
+    sink = io.BytesIO()
+
+    def check() -> None:
+        calls.append(sink.tell())
+
+    assert read_capped(io.BytesIO(b"z" * size), sink, size, check_space=check)
+    # Before the first write, after every FREE_SPACE_CHECK_BYTES, and at the end.
+    assert len(calls) == 4 and calls[0] == 0 and calls[-1] == size
+
+    def full() -> None:
+        if sink.tell() > 0:
+            raise OutputSpaceError("full")
+
+    sink = io.BytesIO()
+    with pytest.raises(OutputSpaceError):
+        read_capped(io.BytesIO(b"z" * size), sink, size, check_space=full)
+    assert sink.tell() <= output_quota.FREE_SPACE_CHECK_BYTES + 65536
+
+
+def test_require_free_space_adds_needs_on_the_same_device(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    _free(monkeypatch, 150)
+
+    output_quota.require_free_space([(tmp_path / "a", 30), (tmp_path / "b", 20)], 100)
+    with pytest.raises(OutputSpaceError, match="needs 51 bytes"):
+        output_quota.require_free_space([(tmp_path / "a", 30), (tmp_path / "b", 21)], 100)
