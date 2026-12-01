@@ -14,11 +14,17 @@ RUN ["/uv", "export", "--frozen", "--only-group", "exec", "--no-emit-project", \
 # Stage 2: the execution image.
 FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
-# Security fix not yet in the base image (CVE-2026-124851). The pin fails the build loudly
-# if Debian replaces it; drop this step once the base digest ships deb13u1 or later.
+# Security fix not yet in the base image (CVE-2026-124851). Upgrade to whatever Debian
+# currently ships, then enforce a floor: an exact version pin would break the build once
+# Debian's archive drops it, or turn into a downgrade once the base image moves past it.
+# Drop this step once the base digest ships 1.5.7+dfsg-1+deb13u1 or later.
+ARG LIBZSTD1_MIN=1.5.7+dfsg-1+deb13u1
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade \
-       libzstd1=1.5.7+dfsg-1+deb13u1 \
+    && apt-get install -y --no-install-recommends --only-upgrade libzstd1 \
+    && installed="$(dpkg-query -W -f='${Version}' libzstd1)" \
+    && if ! dpkg --compare-versions "$installed" ge "$LIBZSTD1_MIN"; then \
+         echo "libzstd1 $installed is below the fixed $LIBZSTD1_MIN" >&2; exit 1; \
+       fi \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
