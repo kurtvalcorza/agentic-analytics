@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     # "required": fail closed on any host without it. "off": explicit opt-out.
     data_plane_sandbox: Literal["auto", "required", "off"] = "auto"
     execution_backend: Literal["docker", "subprocess_dev"] = "docker"
+    # subprocess_dev runs analysis code natively on the host with no container isolation and is
+    # never a security boundary (R-C). Selecting it also requires AGENTIC_ANALYTICS_UNSAFE_DEV=1,
+    # so a single accidental env var cannot drop a deployment onto the unsandboxed backend.
+    unsafe_dev: bool = False
     docker_image: str = "agentic-analytics-exec:dev"
     docker_memory: str = limits.DOCKER_MEMORY
     docker_cpus: float = Field(default=limits.DOCKER_CPUS, gt=0, le=8)
@@ -157,6 +161,20 @@ class Settings(BaseSettings):
         # A spill must be able to reach its artifact size limit before the OS file cap stops it.
         if self.max_artifact_bytes > self.data_plane_max_file_bytes:
             raise ValueError("max_artifact_bytes must not exceed data_plane_max_file_bytes")
+        return self
+
+    @model_validator(mode="after")
+    def validate_execution_backend(self) -> Self:
+        # Defence in depth (R-C): strict sessions already refuse a non-conformant backend at
+        # execution time, but the subprocess_dev backend runs analysis code natively on the host
+        # with no isolation. Require a second, explicit acknowledgement so it can never be
+        # selected by one stray env var in a deployment that also serves untrusted agents.
+        if self.execution_backend == "subprocess_dev" and not self.unsafe_dev:
+            raise ValueError(
+                "execution_backend 'subprocess_dev' runs analysis code natively on the host "
+                "with no container isolation and is for local development only. To accept that "
+                "risk, also set AGENTIC_ANALYTICS_UNSAFE_DEV=1."
+            )
         return self
 
     @property

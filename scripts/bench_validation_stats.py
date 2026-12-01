@@ -78,6 +78,7 @@ def measure(rows: int, files: int, repeats: int) -> dict[str, tuple[list[float],
                 state_dir=root / "state",
                 allowed_workspace_roots=[workspace],
                 execution_backend="subprocess_dev",
+                unsafe_dev=True,
             )
         )
         session = runtime.sessions.add(

@@ -20,6 +20,7 @@ def _settings(tmp_path: Path) -> Settings:
         workspace_base_dir=tmp_path / "generated",
         allowed_workspace_roots=[workspace],
         execution_backend="subprocess_dev",
+        unsafe_dev=True,
     )
 
 
@@ -97,6 +98,7 @@ async def test_server_state_is_not_discoverable_or_inspectable(tmp_path: Path) -
             workspace_base_dir=tmp_path / "generated",
             allowed_workspace_roots=[tmp_path],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
         )
     )
     with pytest.raises(Exception, match="inside server state"):

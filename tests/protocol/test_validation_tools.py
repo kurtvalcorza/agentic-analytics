@@ -16,6 +16,7 @@ async def test_unlinked_material_claim_cannot_validate(tmp_path: Path) -> None:
             state_dir=tmp_path / "state",
             allowed_workspace_roots=[workspace],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
         )
     )
     created = await server.call_tool(
@@ -48,6 +49,7 @@ async def test_default_check_selector_and_bounded_findings(tmp_path: Path) -> No
             state_dir=tmp_path / "state",
             allowed_workspace_roots=[workspace],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
         )
     )
     created = await server.call_tool(
@@ -74,6 +76,7 @@ async def test_empty_check_set_is_rejected(tmp_path: Path) -> None:
             state_dir=tmp_path / "state",
             allowed_workspace_roots=[workspace],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
         )
     )
     created = await server.call_tool(
@@ -96,6 +99,7 @@ async def test_scope_field_is_accepted_and_echoed(tmp_path: Path) -> None:
             state_dir=tmp_path / "state",
             allowed_workspace_roots=[workspace],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
         )
     )
     created = await server.call_tool(

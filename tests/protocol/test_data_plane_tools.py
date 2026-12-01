@@ -22,6 +22,7 @@ async def test_capability_reflects_conformant_backend(tmp_path: Path) -> None:
             state_dir=tmp_path / "state2",
             allowed_workspace_roots=[workspace],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
         )
     )
     created_dev = await dev_server.call_tool("create_session", {"workspace_root": "."})
@@ -38,6 +39,7 @@ async def test_artifact_resource_is_resolvable(tmp_path: Path) -> None:
             state_dir=tmp_path / "state",
             allowed_workspace_roots=[workspace],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
         )
     )
     created = await server.call_tool(
@@ -83,6 +85,7 @@ async def test_close_session_releases_workspace_for_reuse(tmp_path: Path) -> Non
         state_dir=tmp_path / "state",
         allowed_workspace_roots=[tmp_path],
         execution_backend="subprocess_dev",
+        unsafe_dev=True,
     )
     server = build_server(settings)
     first = await server.call_tool("create_session", {"workspace_root": str(tmp_path)})
@@ -123,6 +126,7 @@ async def test_closed_session_stays_reusable_after_restart(tmp_path: Path) -> No
         state_dir=tmp_path / "state",
         allowed_workspace_roots=[tmp_path],
         execution_backend="subprocess_dev",
+        unsafe_dev=True,
     )
     server = build_server(settings)
     created = await server.call_tool("create_session", {"workspace_root": str(tmp_path)})

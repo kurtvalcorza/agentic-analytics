@@ -30,6 +30,7 @@ async def _session(
         "state_dir": tmp_path / "state",
         "allowed_workspace_roots": [workspace],
         "execution_backend": "subprocess_dev",
+        "unsafe_dev": True,
         "min_free_disk_bytes": 0,
     }
     settings.update(overrides)
@@ -182,6 +183,7 @@ async def test_declared_causal_design_is_disclosed_as_assertion(tmp_path: Path) 
             state_dir=tmp_path / "state",
             allowed_workspace_roots=[workspace],
             execution_backend="subprocess_dev",
+            unsafe_dev=True,
         )
     )
     created = await _call(

@@ -32,6 +32,7 @@ def build_runtime(
         "state_dir": tmp_path / "state",
         "allowed_workspace_roots": [workspace],
         "execution_backend": "subprocess_dev",
+        "unsafe_dev": True,
     }
     if docker:
         settings.update(execution_backend="docker", docker_image=DOCKER_TEST_IMAGE)
