@@ -4,10 +4,10 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, TypeGuard
+from typing import Protocol, TypeGuard
 
 from agentic_analytics.dataplane import DataPlaneClient, DataPlaneError
-from agentic_analytics.dataplane.requests import TableStatsRequest
+from agentic_analytics.dataplane.requests import TableStats, TableStatsRequest
 from agentic_analytics.integrity import fingerprint_file
 from agentic_analytics.models import (
     READABLE_SOURCE_KINDS,
@@ -73,7 +73,7 @@ class ValidationContext:
     # The validation service sets these from the selected checks; both default off.
     prefetch_null_counts: bool = False
     prefetch_distinct: bool = False
-    _stats: dict[tuple[str, str], tuple[_StatsShape, dict[str, Any]]] = field(
+    _stats: dict[tuple[str, str], tuple[_StatsShape, TableStats]] = field(
         default_factory=dict, init=False, repr=False
     )
     # Sources whose combined call failed this run; later checks ask only for their own needs.
@@ -87,7 +87,7 @@ class ValidationContext:
         null_counts: bool = False,
         distinct: bool = False,
         duplicate_keys: Sequence[str] = (),
-    ) -> dict[str, Any]:
+    ) -> TableStats:
         asked = _StatsShape(null_counts, distinct, tuple(duplicate_keys))
         key = (source.id, str(path))
         cached = self._stats.get(key)
@@ -115,14 +115,12 @@ class ValidationContext:
         self._stats[key] = (asked, stats)
         return stats
 
-    def _call_table_stats(
-        self, source: DataSource, path: Path, shape: _StatsShape
-    ) -> dict[str, Any]:
+    def _call_table_stats(self, source: DataSource, path: Path, shape: _StatsShape) -> TableStats:
         if self.data_plane is None:
             raise RuntimeError("data-reading validation checks require a data-plane client")
         timeout = self.data_plane.settings.data_plane_timeout_seconds
         try:
-            return self.data_plane.call(
+            return self.data_plane.table_stats(
                 TableStatsRequest(
                     path=str(path),
                     kind=source.kind.value,
@@ -219,6 +217,14 @@ def _normalize_claim(value: str) -> str:
 def _is_number(value: object) -> TypeGuard[int | float]:
     # bool is a subclass of int; a boolean is never a meaningful analytical quantity.
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _required[T](value: T | None, name: str) -> T:
+    # The context's cache only returns stats whose shape covers what was asked, and
+    # TableStats refuses a result that lacks an asked-for field, so this never fires.
+    if value is None:
+        raise DataPlaneError("internal", "MalformedResponse", f"table_stats lacks {name}")
+    return value
 
 
 def _inconclusive(check: str, reason: str) -> CheckResult:
@@ -338,12 +344,12 @@ class DuplicateObservationValidator:
             except DataPlaneError as exc:
                 _source_read_failure(result, source, exc)
                 continue
-            if stats.get("unknown_keys"):
+            if stats.unknown_keys:
                 raise ValueError(
                     f"unknown duplicate key column(s) for source {source.id}: "
-                    f"{', '.join(stats['unknown_keys'])}"
+                    f"{', '.join(stats.unknown_keys)}"
                 )
-            duplicate_rows = int(stats["total"]) - int(stats["distinct"])
+            duplicate_rows = stats.total - _required(stats.distinct, "distinct")
             if duplicate_rows > 0:
                 findings.append(
                     _finding(
@@ -359,7 +365,7 @@ class DuplicateObservationValidator:
                         ),
                     )
                 )
-            duplicate_keys = int(stats.get("duplicate_key_rows", 0))
+            duplicate_keys = stats.duplicate_key_rows or 0
             if keys and duplicate_keys > 0:
                 findings.append(
                     _finding(
@@ -405,7 +411,7 @@ class MissingnessValidator:
             except DataPlaneError as exc:
                 _source_read_failure(result, source, exc)
                 continue
-            total = int(stats["total"])
+            total = stats.total
             if total == 0:
                 continue
             meta = source.profile.get("validation", {})
@@ -415,8 +421,9 @@ class MissingnessValidator:
             else:
                 warning_threshold = 0.10
                 error_threshold = 0.30
-            for column in stats["columns"]:
-                missing = int(stats["null_counts"][column])
+            null_counts = _required(stats.null_counts, "null_counts")
+            for column in stats.columns:
+                missing = null_counts[column]
                 rate = missing / total
                 if rate < warning_threshold:
                     continue

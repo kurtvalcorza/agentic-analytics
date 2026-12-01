@@ -86,7 +86,7 @@ class InspectorService:
         """Profile the source in the isolated data-plane worker (SEC-02)."""
 
         timeout = self.settings.data_plane_timeout_seconds
-        outcome = self.data_plane.call(
+        outcome = self.data_plane.profile(
             ProfileRequest(
                 path=str(path),
                 kind=kind.value,
@@ -96,4 +96,4 @@ class InspectorService:
             ),
             deadline_seconds=timeout,
         )
-        return outcome["schema"], outcome["profile"]
+        return outcome.schema, outcome.profile

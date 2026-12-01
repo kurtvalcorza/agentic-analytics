@@ -261,13 +261,14 @@ def test_worker_applies_os_resource_limits() -> None:
     script = textwrap.dedent(
         """
         import json, resource
+        from agentic_analytics.dataplane.requests import OsLimits
         from agentic_analytics.dataplane.worker import _apply_limits
-        _apply_limits({
-            "address_space_bytes": 700 * 1024 ** 2,
-            "cpu_seconds": 17,
-            "max_file_bytes": 5 * 1024 ** 2,
-            "max_open_files": 64,
-        })
+        _apply_limits(OsLimits(
+            address_space_bytes=700 * 1024 ** 2,
+            cpu_seconds=17,
+            max_file_bytes=5 * 1024 ** 2,
+            max_open_files=64,
+        ))
         print(json.dumps({
             name: resource.getrlimit(getattr(resource, name))[0]
             for name in ("RLIMIT_AS", "RLIMIT_CPU", "RLIMIT_FSIZE", "RLIMIT_NOFILE", "RLIMIT_CORE")

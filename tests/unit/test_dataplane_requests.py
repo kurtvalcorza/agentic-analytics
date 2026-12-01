@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -115,12 +116,24 @@ def test_missing_fields_unknown_ops_and_bad_lists_are_rejected() -> None:
 
 
 def test_the_worker_rejects_a_malformed_request_before_dispatch(tmp_path: Path) -> None:
+    # A well-formed envelope (R6 decodes it strictly first) around a malformed payload.
     envelope = {
         "op": "profile",
         "payload": {**PROFILE.to_json(), "path": "relative.csv"},
-        "os_limits": {},
-        "sandbox": {"mode": "auto", "write_dirs": [str(tmp_path)]},
-        "parent": {},
+        "os_limits": {
+            "address_space_bytes": 2 * 1024**3,
+            "cpu_seconds": 60,
+            "max_file_bytes": 1024**2,
+            "max_open_files": 256,
+        },
+        "sandbox": {
+            "mode": "auto",
+            "read_files": [],
+            "write_dirs": [str(tmp_path)],
+            "read_dirs": [],
+            "protected_roots": [],
+        },
+        "parent": {"pid": os.getpid(), "pdeathsig": True},
     }
     completed = subprocess.run(
         [sys.executable, "-I", "-m", "agentic_analytics.dataplane.worker"],

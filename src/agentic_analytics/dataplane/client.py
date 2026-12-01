@@ -29,15 +29,30 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import IO, Any
 
+from agentic_analytics import limits as default_limits
 from agentic_analytics.layout import archive_dir, dataplane_scratch_dir
 from agentic_analytics.procutil import drain_bounded, kill_group, kill_tree
 from agentic_analytics.settings import Settings
 
-from .requests import EngineLimits, WorkerRequest
+from .requests import (
+    EngineLimits,
+    Envelope,
+    OsLimits,
+    ParentBinding,
+    ProfileRequest,
+    ProfileResult,
+    QueryRequest,
+    QueryResult,
+    RequestError,
+    TableStats,
+    TableStatsRequest,
+    WorkerRequest,
+)
 from .sandbox import SandboxPolicy
 
 _log = logging.getLogger(__name__)
@@ -164,15 +179,15 @@ class DataPlaneClient:
             max_temp_bytes=self.settings.data_plane_max_temp_bytes,
         )
 
-    def _os_limits(self, deadline_seconds: float) -> dict[str, Any]:
+    def _os_limits(self, deadline_seconds: float) -> OsLimits:
         threads = self.settings.data_plane_threads
-        return {
-            "address_space_bytes": self.settings.data_plane_memory_bytes,
+        return OsLimits(
+            address_space_bytes=self.settings.data_plane_memory_bytes,
             # CPU seconds across every DuckDB thread plus the interpreter itself.
-            "cpu_seconds": math.ceil(deadline_seconds * (threads + 1)) + 5,
-            "max_file_bytes": self.settings.data_plane_max_file_bytes,
-            "max_open_files": 256,
-        }
+            cpu_seconds=math.ceil(deadline_seconds * (threads + 1)) + 5,
+            max_file_bytes=self.settings.data_plane_max_file_bytes,
+            max_open_files=default_limits.DATA_PLANE_MAX_OPEN_FILES,
+        )
 
     def sandbox_policy(self, request: WorkerRequest, workdir: Path) -> SandboxPolicy:
         """Least-privilege filesystem policy for one operation.
@@ -340,13 +355,13 @@ class DataPlaneClient:
                 replace(request.limits, temp_directory=str(workdir / "duckdb"))
             )
             envelope = json.dumps(
-                {
-                    "op": op,
-                    "payload": request.to_json(),
-                    "os_limits": self._os_limits(deadline_seconds),
-                    "sandbox": self.sandbox_policy(request, workdir).to_json(),
-                    "parent": {"pid": os.getpid(), "pdeathsig": self.parent_death_signal},
-                }
+                Envelope(
+                    op=op,
+                    payload=request.to_json(),
+                    os_limits=self._os_limits(deadline_seconds),
+                    sandbox=self.sandbox_policy(request, workdir).to_json(),
+                    parent=ParentBinding(pid=os.getpid(), pdeathsig=self.parent_death_signal),
+                ).to_json()
             ).encode("utf-8")
             returncode, out, out_overflow, timed_out = self._run_worker(
                 workdir, envelope, deadline_seconds
@@ -378,6 +393,10 @@ class DataPlaneClient:
                 )
             if "error" in response:
                 error = response["error"]
+                if not isinstance(error, dict):
+                    raise DataPlaneError(
+                        "internal", "MalformedResponse", "malformed worker response"
+                    )
                 category = str(error.get("category", "internal"))
                 error_type = str(error.get("type", "Error"))
                 raw = str(error.get("message", ""))
@@ -391,3 +410,28 @@ class DataPlaneClient:
             return result
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+
+    # Typed operations (R5): each result is decoded strictly against its request, so a
+    # malformed one fails as a DataPlaneError inside the caller's failure handling.
+
+    def query(self, request: QueryRequest, *, deadline_seconds: float) -> QueryResult:
+        raw = self.call(request, deadline_seconds=deadline_seconds)
+        return _decode(request.op, raw, QueryResult.from_json)
+
+    def profile(self, request: ProfileRequest, *, deadline_seconds: float) -> ProfileResult:
+        raw = self.call(request, deadline_seconds=deadline_seconds)
+        return _decode(request.op, raw, ProfileResult.from_json)
+
+    def table_stats(self, request: TableStatsRequest, *, deadline_seconds: float) -> TableStats:
+        raw = self.call(request, deadline_seconds=deadline_seconds)
+        return _decode(request.op, raw, lambda value: TableStats.from_json(value, request))
+
+
+def _decode[R](op: str, raw: dict[str, Any], decode: Callable[[Any], R]) -> R:
+    try:
+        return decode(raw)
+    except RequestError as exc:
+        _log.debug("data-plane %s returned a malformed result: %s", op, exc)
+        raise DataPlaneError(
+            "internal", "MalformedResponse", "malformed worker response", detail=str(exc)
+        ) from exc
