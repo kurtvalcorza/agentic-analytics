@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from _runtime_factory import DOCKER_TEST_IMAGE, build_runtime
+from _runtime_factory import DOCKER_TEST_IMAGE, add_session, build_runtime
 from agentic_analytics.execution_backends import output_quota
 from agentic_analytics.execution_backends.output_quota import (
     OutputArchiveError,
@@ -43,20 +43,15 @@ QUOTA = 1024 * 1024
 
 
 def _runtime(tmp_path: Path, **overrides: Any) -> tuple[Runtime, AnalysisSession, Path]:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "input.csv").write_text("x\n1\n", encoding="utf-8")
     settings: dict[str, Any] = {
         "docker_output_quota_bytes": QUOTA,
         "min_free_disk_bytes": 0,
         "execution_timeout_seconds": 30,
         "max_execution_timeout_seconds": 30,
     }
-    runtime = build_runtime(tmp_path, workspace, docker=True, **(settings | overrides))
-    session = runtime.sessions.add(
-        AnalysisSession(workspace_root=str(workspace), mode=SessionMode.STRICT)
-    )
-    return runtime, session, workspace
+    runtime = build_runtime(tmp_path, docker=True, **(settings | overrides))
+    session = add_session(runtime, {"input.csv": "x\n1\n"}, mode=SessionMode.STRICT)
+    return runtime, session, runtime.settings.allowed_workspace_roots[0]
 
 
 def _containers(session: AnalysisSession) -> list[str]:

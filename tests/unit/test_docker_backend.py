@@ -2,9 +2,11 @@ import csv
 import io
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from agentic_analytics.execution_backends import docker as docker_module
 from agentic_analytics.execution_backends.docker import DockerBackend, DockerExecutionError
 from agentic_analytics.models import AnalysisSession
 
@@ -182,3 +184,109 @@ def test_drain_tracks_overflow_without_retaining_it(size: int) -> None:
     assert "".join(buffer) == "x" * min(size, 1024)
     assert truncated.is_set() is (size > 1024)
     assert stream.closed
+
+
+class _Clock:
+    """A fake monotonic clock: sleeping and slow execs advance it, nothing really waits."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        assert seconds >= 0
+        self.now += seconds
+
+
+class _Running:
+    def poll(self) -> None:
+        return None
+
+
+def _polling_backend(
+    clock: _Clock, exec_seconds: float, *, found_at: float | None = None
+) -> tuple[DockerBackend, list[tuple[float, float]]]:
+    """A backend whose docker exec takes ``exec_seconds`` (or times out) and finds the verdict
+    once the clock reaches ``found_at``. Records (remaining time, timeout given) per exec."""
+
+    backend = DockerBackend("test")
+    calls: list[tuple[float, float]] = []
+    deadline = {"at": 0.0}
+
+    def fake_exec(container: str, command: list[str], *, timeout: float = 30.0) -> int:
+        calls.append((deadline["at"] - clock.now, timeout))
+        if exec_seconds >= timeout:
+            clock.now += timeout
+            return -1
+        clock.now += exec_seconds
+        return 0 if found_at is not None and clock.now >= found_at else 1
+
+    backend._exec = fake_exec  # type: ignore[method-assign]
+
+    def start(seconds: float) -> None:
+        deadline["at"] = clock.now + seconds
+
+    backend._start_for_test = start  # type: ignore[attr-defined]
+    return backend, calls
+
+
+def _await(backend: DockerBackend, seconds: float) -> bool:
+    backend._start_for_test(seconds)  # type: ignore[attr-defined]
+    return backend._await_verdict(_Running(), "c", seconds)  # type: ignore[arg-type]
+
+
+def test_verdict_polling_backs_off_to_a_bounded_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # R12: an hour-long run used to cost ~18,000 docker execs at a fixed 0.2 s interval.
+    clock = _Clock()
+    monkeypatch.setattr(docker_module.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(docker_module.time, "sleep", clock.sleep)
+    backend, calls = _polling_backend(clock, exec_seconds=0.05)
+
+    assert _await(backend, 3600.0) is True
+    assert len(calls) < 2000
+    assert clock.now <= 3600.0 + 1e-6
+
+
+def test_verdict_found_early_is_noticed_quickly(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(docker_module.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(docker_module.time, "sleep", clock.sleep)
+    backend, _ = _polling_backend(clock, exec_seconds=0.05, found_at=1.0)
+
+    assert _await(backend, 3600.0) is False
+    assert clock.now < 2.0
+
+
+def test_hung_exec_cannot_overrun_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    # R12: each exec had a fixed 30 s timeout, so the backstop could overrun by up to 30 s.
+    clock = _Clock()
+    monkeypatch.setattr(docker_module.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(docker_module.time, "sleep", clock.sleep)
+    backend, calls = _polling_backend(clock, exec_seconds=1000.0)
+
+    assert _await(backend, 10.0) is True
+    assert calls
+    assert all(timeout <= remaining + 1e-9 for remaining, timeout in calls)
+    assert clock.now <= 10.0 + 1e-6
+
+
+def test_exec_timeout_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[float] = []
+
+    def fake_run(args: list[str], *, check: bool = False, timeout: float = 30) -> Any:
+        seen.append(timeout)
+
+        class Done:
+            returncode = 0
+
+        return Done()
+
+    backend = DockerBackend("test")
+    monkeypatch.setattr(backend, "_run", fake_run)
+    backend._exec("c", ["true"], timeout=3600.0)
+    backend._exec("c", ["true"], timeout=2.5)
+    assert seen == [30.0, 2.5]

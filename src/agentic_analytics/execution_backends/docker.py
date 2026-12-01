@@ -43,7 +43,14 @@ from .output_quota import (
     require_free_space,
 )
 
+# How often the server looks for the supervisor's verdict: every 0.2 s at first, slowing
+# by half each time to one look every 2 s, so a long run costs ~1,800 docker execs an
+# hour instead of ~18,000 while a short one is still noticed quickly (R12).
 _VERDICT_POLL_SECONDS = 0.2
+_VERDICT_POLL_MAX_SECONDS = 2.0
+_VERDICT_POLL_GROWTH = 1.5
+# A docker exec that takes longer than this counts as failed.
+_EXEC_TIMEOUT_SECONDS = 30.0
 # The supervisor enforces the script's own timeout from the moment the script starts. The
 # server's backstop adds this much for container start-up and judgement, so slow start-up
 # is not misreported as a script timeout while a wedged run is still killed.
@@ -118,7 +125,7 @@ class DockerBackend:
 
     @staticmethod
     def _run(
-        args: list[str], *, check: bool = False, timeout: int = 30
+        args: list[str], *, check: bool = False, timeout: float = 30
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["docker", *args],
@@ -468,12 +475,16 @@ class DockerBackend:
         """
 
         deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
+        interval = _VERDICT_POLL_SECONDS
+        while (remaining := deadline - time.monotonic()) > 0:
             if proc.poll() is not None:
                 return False  # the container died before reporting
-            if self._exec(container, ["test", "-f", VERDICT_PATH]) == 0:
+            # A slow exec may use only the time left, so it cannot push the backstop past the
+            # deadline (R12).
+            if self._exec(container, ["test", "-f", VERDICT_PATH], timeout=remaining) == 0:
                 return False
-            time.sleep(_VERDICT_POLL_SECONDS)
+            time.sleep(max(0.0, min(interval, deadline - time.monotonic())))
+            interval = min(interval * _VERDICT_POLL_GROWTH, _VERDICT_POLL_MAX_SECONDS)
         return proc.poll() is None
 
     def rollback_outputs(self, result: BackendResult, script_path: Path) -> None:
@@ -602,17 +613,24 @@ class DockerBackend:
                 return str(exc), []
         return None, created
 
-    def _exec(self, container: str, command: list[str]) -> int:
-        """Run ``docker exec``; a hung exec counts as a failure, never an exception."""
+    def _exec(
+        self, container: str, command: list[str], *, timeout: float = _EXEC_TIMEOUT_SECONDS
+    ) -> int:
+        """Run ``docker exec``; a hung exec counts as a failure, never an exception.
+
+        ``timeout`` is capped at ``_EXEC_TIMEOUT_SECONDS``.
+        """
 
         try:
-            return self._run(["exec", container, *command], timeout=30).returncode
+            return self._run(
+                ["exec", container, *command], timeout=min(timeout, _EXEC_TIMEOUT_SECONDS)
+            ).returncode
         except subprocess.TimeoutExpired:
             return -1
 
     def _exec_output(self, container: str, command: list[str]) -> str | None:
         try:
-            done = self._run(["exec", container, *command], timeout=30)
+            done = self._run(["exec", container, *command], timeout=_EXEC_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             return None
         return done.stdout if done.returncode == 0 else None

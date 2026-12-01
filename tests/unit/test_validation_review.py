@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from _runtime_factory import build_runtime
+from _runtime_factory import add_session, build_runtime
 from agentic_analytics.integrity import fingerprint_file
 from agentic_analytics.models import (
     AnalysisSession,
@@ -20,13 +20,9 @@ from agentic_analytics.validators.core import CheckResult, ValidationContext
 
 
 def _setup(tmp_path: Path) -> tuple[Runtime, AnalysisSession, Path]:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    data = workspace / "data.csv"
-    data.write_text("id,value\n1,2\n", encoding="utf-8")
-    runtime = build_runtime(tmp_path, workspace)
-    session = runtime.sessions.add(AnalysisSession(workspace_root=str(workspace)))
-    return runtime, session, data
+    runtime = build_runtime(tmp_path)
+    session = add_session(runtime, {"data.csv": "id,value\n1,2\n"})
+    return runtime, session, runtime.settings.allowed_workspace_roots[0] / "data.csv"
 
 
 def _revisions(
