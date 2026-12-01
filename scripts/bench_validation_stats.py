@@ -1,0 +1,124 @@
+"""Measure C15: wall-clock of one validation run, combined vs per-check table_stats calls.
+
+"combined" is the shipped behaviour: the first table_stats call for a source asks for what
+every selected check needs, so one data-plane worker serves the duplicates and missingness
+checks. "split" turns that prefetch off, which reproduces the pre-C15 cost of one worker per
+check. Linux only (the data plane needs Landlock).
+
+    uv run --frozen python scripts/bench_validation_stats.py --rows 2000000 --repeats 7
+"""
+
+from __future__ import annotations
+
+import argparse
+import statistics
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+import agentic_analytics.services.validation as validation_module
+from agentic_analytics.dataplane.requests import TableStatsRequest
+from agentic_analytics.models import AnalysisSession, SessionMode
+from agentic_analytics.runtime import Runtime
+from agentic_analytics.settings import Settings
+
+_COMBINED = validation_module.ValidationContext
+
+
+def _split_context(**kwargs: Any) -> Any:
+    kwargs["prefetch_null_counts"] = False
+    kwargs["prefetch_distinct"] = False
+    return _COMBINED(**kwargs)
+
+
+def _write_sources(workspace: Path, rows: int, files: int) -> list[str]:
+    names = []
+    for index in range(files):
+        ids = list(range(rows))
+        table = pa.table(
+            {
+                "id": [value // 2 for value in ids],  # every key repeats once
+                "segment": [f"segment-{value % 100}" for value in ids],
+                "measure": [None if value % 3 == 0 else value / 7 for value in ids],
+            }
+        )
+        name = f"source_{index}.parquet"
+        pq.write_table(table, workspace / name, compression="zstd")
+        names.append(name)
+    return names
+
+
+def _one_run(runtime: Runtime, session: AnalysisSession, keys: dict[str, list[str]]) -> float:
+    start = time.perf_counter()
+    runtime.validation.validate(session, duplicate_keys=keys)
+    return time.perf_counter() - start
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--rows", type=int, default=1_000_000, help="rows per source")
+    parser.add_argument("--files", type=int, default=1, help="number of sources")
+    parser.add_argument("--repeats", type=int, default=5, help="timed runs per mode")
+    args = parser.parse_args()
+
+    with tempfile.TemporaryDirectory(prefix="bench-c15-") as tmp:
+        root = Path(tmp)
+        workspace = root / "workspace"
+        workspace.mkdir()
+        names = _write_sources(workspace, args.rows, args.files)
+        runtime = Runtime.create(
+            Settings(
+                state_dir=root / "state",
+                allowed_workspace_roots=[workspace],
+                execution_backend="subprocess_dev",
+            )
+        )
+        session = runtime.sessions.add(
+            AnalysisSession(workspace_root=str(workspace), mode=SessionMode.PERMISSIVE)
+        )
+        for name in names:
+            runtime.inspector.inspect(session, name)
+        keys = {name: ["id"] for name in names}
+
+        client = runtime.validation.data_plane
+        assert client is not None
+        real_call = client.call
+        calls = {"n": 0}
+
+        def counting_call(request: Any, *, deadline_seconds: float) -> dict[str, Any]:
+            if isinstance(request, TableStatsRequest):
+                calls["n"] += 1
+            return real_call(request, deadline_seconds=deadline_seconds)
+
+        client.call = counting_call  # type: ignore[method-assign]
+
+        modes = {"combined": _COMBINED, "split": _split_context}
+        timings: dict[str, list[float]] = {mode: [] for mode in modes}
+        call_counts: dict[str, int] = {}
+        _one_run(runtime, session, keys)  # warm the page cache and imports
+        for _ in range(args.repeats):
+            for mode, factory in modes.items():  # interleaved, so drift hits both modes
+                validation_module.ValidationContext = factory  # type: ignore[misc]
+                calls["n"] = 0
+                timings[mode].append(_one_run(runtime, session, keys))
+                call_counts[mode] = calls["n"]
+        validation_module.ValidationContext = _COMBINED  # type: ignore[misc]
+
+    print(f"rows/source={args.rows} sources={args.files} repeats={args.repeats}")
+    for mode, values in timings.items():
+        print(
+            f"{mode:>8}: median {statistics.median(values):.3f}s "
+            f"min {min(values):.3f}s max {max(values):.3f}s "
+            f"table_stats calls/run {call_counts[mode]}"
+        )
+    combined = statistics.median(timings["combined"])
+    split = statistics.median(timings["split"])
+    print(f"  saving: {split - combined:.3f}s per run ({(split - combined) / split:.0%})")
+
+
+if __name__ == "__main__":
+    main()

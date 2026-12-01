@@ -482,6 +482,38 @@ def test_worker_error_text_is_redacted_before_it_leaves_the_client(tmp_path: Pat
     assert caught.value.detail is not None and str(source) in caught.value.detail
 
 
+@pytest.mark.parametrize(
+    ("name", "content", "kind"),
+    [
+        ("bad.parquet", b"PAR1" + b"\x00junk" * 40, "parquet"),
+        ("missing.csv", None, "csv"),
+    ],
+)
+def test_real_duckdb_error_never_names_a_server_path(
+    tmp_path: Path, name: str, content: bytes | None, kind: str
+) -> None:
+    # T6: the real worker, not a fake. DuckDB quotes the rewritten SQL in a fixed-width
+    # "LINE 1:" window, so a root this long is cut mid-path and only partly quoted.
+    workspace = tmp_path / ("srv-private-mount-" + "x" * 60) / "workspace"
+    workspace.mkdir(parents=True)
+    source = workspace / name
+    if content is not None:
+        source.write_bytes(content)
+    client = DataPlaneClient(
+        Settings(state_dir=tmp_path / "state", allowed_workspace_roots=[workspace])
+    )
+
+    with pytest.raises(DataPlaneError) as caught:
+        client.call(profile_request(client, 30, str(source), kind=kind), deadline_seconds=30)
+
+    public = str(caught.value)
+    assert "LINE 1:" in public  # DuckDB's quoted-SQL context is present, so this tests it
+    # A cut-off path never equals a full one, so check for its head: no part may show.
+    assert str(workspace)[:6] not in public
+    assert "srv-private" not in public
+    assert caught.value.detail is not None and str(workspace) in caught.value.detail
+
+
 # --- review follow-ups (PR 20) -------------------------------------------------------------
 
 
