@@ -34,11 +34,13 @@ from .output_quota import (
     VERDICT_MAX_BYTES,
     VERDICT_PATH,
     OutputArchiveError,
+    OutputSpaceError,
     extract_outputs,
     parse_verdict,
     quota_threshold,
     read_capped,
     remove_outputs,
+    require_free_space,
 )
 
 _VERDICT_POLL_SECONDS = 0.2
@@ -378,7 +380,10 @@ class DockerBackend:
             # Killing the ephemeral container tears down the whole process tree; --rm removes it.
             self._run(["kill", container], check=False, timeout=30)
 
-        # Baseline workspace usage before the container can write anything.
+        # Baseline workspace usage before the run. The container itself cannot write to the
+        # workspace (SEC-01: read-only mount, outputs/ is a tmpfs), so the guard watches the
+        # host's free space during the run; the copy-out afterwards keeps the same reserve
+        # with its own checks (R2).
         workspace = Path(session.workspace_root).resolve(strict=True)
         excluded = (self.protected_state_root,) if self.protected_state_root else ()
         try:
@@ -562,9 +567,17 @@ class DockerBackend:
             stderr=subprocess.DEVNULL,
         )
         assert tar.stdout is not None
-        with tempfile.TemporaryFile() as spool:
+        reserve = self.disk_limits.min_free_bytes
+        spool_dir = Path(tempfile.gettempdir())
+
+        def check_spool_space() -> None:
+            require_free_space([(spool_dir, 0)], reserve)
+
+        with tempfile.TemporaryFile(dir=spool_dir) as spool:
             try:
-                within = read_capped(tar.stdout, spool, cap)
+                within = read_capped(tar.stdout, spool, cap, check_space=check_spool_space)
+            except OutputSpaceError as exc:
+                return str(exc), []
             finally:
                 if tar.poll() is None:
                     tar.kill()
@@ -583,6 +596,7 @@ class DockerBackend:
                     protected,
                     max_members=self.disk_limits.max_output_files,
                     restore_dir=restore_dir,
+                    min_free_bytes=reserve,
                 )
             except OutputArchiveError as exc:
                 return str(exc), []
