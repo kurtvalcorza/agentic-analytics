@@ -21,6 +21,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -72,6 +73,13 @@ class DataPlaneError(RuntimeError):
 
 _REDACTED_ROOT = "<path>"
 
+# DuckDB's "LINE 1:" context quotes the rewritten SQL in a fixed-width window and marks a cut
+# with "...", so a long path can appear only in part: a head ending in "..." or a tail after
+# it. A path segment may hold a SQL-doubled quote ('') but not a lone quote or whitespace.
+_SEGMENT = r"(?:[^\s'\"]|'')*"
+_TRUNCATED_HEAD = re.compile(rf"(?<![\w>])(/{_SEGMENT})\.\.\.")
+_TRUNCATED_TAIL = re.compile(rf"\.\.\.({_SEGMENT}/{_SEGMENT})")
+
 
 def _absolute_strings(value: Any) -> list[str]:
     """Every absolute-path string anywhere in a request payload."""
@@ -90,6 +98,8 @@ def redact_paths(message: str, files: list[str], roots: list[str]) -> str:
 
     DuckDB quotes SQL literals with doubled single quotes, so each path is also matched in that
     form. Longer paths are replaced first, so a file is named before its directory is redacted.
+    A path DuckDB cut short with "..." is redacted too, but only when the visible part is a
+    head or tail of one of these paths, so ordinary text with an ellipsis is left alone.
     """
 
     replacements: dict[str, str] = {}
@@ -99,10 +109,26 @@ def redact_paths(message: str, files: list[str], roots: list[str]) -> str:
         replacements[path] = Path(path).name or _REDACTED_ROOT
     for original, public in list(replacements.items()):
         replacements.setdefault(original.replace("'", "''"), public)
-    for original in sorted(replacements, key=len, reverse=True):
-        if original and original not in {"/", os.sep}:
-            message = message.replace(original, replacements[original])
-    return message
+    originals = [
+        o for o in sorted(replacements, key=len, reverse=True) if o not in {"", "/", os.sep}
+    ]
+    for original in originals:
+        message = message.replace(original, replacements[original])
+
+    def head(match: re.Match[str]) -> str:
+        fragment = match.group(1)
+        if len(fragment) > 1 and any(o.startswith(fragment) for o in originals):
+            return _REDACTED_ROOT + "..."
+        return match.group(0)
+
+    def tail(match: re.Match[str]) -> str:
+        fragment = match.group(1)
+        for original in originals:
+            if original.endswith(fragment):
+                return "..." + replacements[original]
+        return match.group(0)
+
+    return _TRUNCATED_TAIL.sub(tail, _TRUNCATED_HEAD.sub(head, message))
 
 
 def _write_request(stream: IO[bytes], request: bytes) -> None:
