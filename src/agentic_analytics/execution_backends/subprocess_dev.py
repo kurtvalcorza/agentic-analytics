@@ -6,9 +6,9 @@ import threading
 from pathlib import Path
 
 from agentic_analytics import limits
-from agentic_analytics.layout import INTERNAL_DIR_NAME
+from agentic_analytics.layout import DEV_HOME_DIR_NAME, internal_dir
 from agentic_analytics.models import AnalysisSession, ExecutionStatus
-from agentic_analytics.procutil import drain_bounded, kill_tree
+from agentic_analytics.procutil import drain_bounded, kill_group, kill_tree, wait_unreaped
 
 from .base import BackendResult, Outcome
 from .guards import DiskGuardError, DiskLimits, WorkspaceDiskGuard, disk_breach_outcome
@@ -47,7 +47,7 @@ class SubprocessDevBackend:
         # Host-native development execution cannot enforce read-only mounts.
         del readonly_paths
         workspace = Path(session.workspace_root).resolve(strict=True)
-        internal_home = workspace / INTERNAL_DIR_NAME / "dev-home"
+        internal_home = internal_dir(workspace) / DEV_HOME_DIR_NAME
         internal_home.mkdir(parents=True, exist_ok=True)
         env = {
             "HOME": str(internal_home),
@@ -102,16 +102,14 @@ class SubprocessDevBackend:
 
         timed_out = False
         with guard:
-            try:
-                proc.wait(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
+            if not wait_unreaped(proc, timeout_seconds):
                 timed_out = True
                 kill_tree(proc)
-                proc.wait(timeout=30)
-        # A surviving descendant could hold the pipes open, so the group is swept even after
-        # the leader is reaped. This reaches every descendant, including ones that closed
-        # their pipes; the group id stays reserved while any member is alive.
-        kill_tree(proc)
+                wait_unreaped(proc, 30)
+        # The leader has exited but is not reaped yet, so its group id is still ours: sweep
+        # every descendant, including ones that closed their pipes, and only then reap it.
+        kill_group(proc.pid)
+        proc.wait(timeout=30)
         for thread in threads:
             thread.join(timeout=10)
         # Catch writers that finished before the first poll, then reclaim their output.

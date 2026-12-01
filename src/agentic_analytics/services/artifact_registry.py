@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_analytics.integrity import sha256_file
-from agentic_analytics.layout import ARCHIVE_DIR_NAME, INTERNAL_DIR_NAME
+from agentic_analytics.layout import ARCHIVE_LINEAGE_ROOT, INTERNAL_DIR_NAME
 from agentic_analytics.models import Artifact, ArtifactKind
 from agentic_analytics.repositories import ArtifactRepository
 
@@ -315,7 +315,7 @@ class ArtifactRegistry:
                 lineage={
                     "original_relative_path": relative,
                     "change": "created" if relative not in before else "modified",
-                    "archive_root": f"{INTERNAL_DIR_NAME}/{ARCHIVE_DIR_NAME}",
+                    "archive_root": ARCHIVE_LINEAGE_ROOT,
                 },
             )
             self.repository.add(artifact)

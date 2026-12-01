@@ -17,7 +17,7 @@ from typing import IO, Any
 from uuid import uuid4
 
 from agentic_analytics import limits
-from agentic_analytics.layout import INTERNAL_DIR_NAME
+from agentic_analytics.layout import INTERNAL_DIR_NAME, default_state_dir
 from agentic_analytics.models import AnalysisSession, ExecutionStatus
 from agentic_analytics.procutil import drain_bounded
 
@@ -177,7 +177,7 @@ class DockerBackend:
     def _mount_args(
         self, workspace: Path, script: Path, readonly_paths: tuple[Path, ...]
     ) -> list[str]:
-        state = (self.protected_state_root or workspace / INTERNAL_DIR_NAME / "state").resolve()
+        state = (self.protected_state_root or default_state_dir(workspace)).resolve()
         if workspace.is_relative_to(state):
             raise DockerExecutionError("workspace must not be inside the protected state directory")
         outputs = self._outputs_dir(workspace)
@@ -310,11 +310,11 @@ class DockerBackend:
             "--init=false",
             *self._user_args(),
             "--tmpfs",
-            "/tmp:rw,nosuid,nodev,size=128m",
+            f"/tmp:rw,nosuid,nodev,size={limits.DOCKER_TMP_TMPFS_MIB}m",
             # Explicit, so the memory budget in Settings counts the real /dev/shm size
             # whatever the daemon's default-shm-size is.
             "--shm-size",
-            "64m",
+            f"{limits.DOCKER_SHM_MIB}m",
             "--memory",
             self.memory,
             "--cpus",

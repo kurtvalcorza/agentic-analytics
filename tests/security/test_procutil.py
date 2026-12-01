@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import threading
@@ -11,7 +12,7 @@ from pathlib import Path
 import _processes
 import pytest
 
-from agentic_analytics.procutil import CHUNK_SIZE, drain_bounded, kill_tree
+from agentic_analytics.procutil import CHUNK_SIZE, drain_bounded, kill_tree, wait_unreaped
 
 
 @pytest.mark.parametrize("stream", [BytesIO(b"z" * 300_000), StringIO("z" * 300_000)])
@@ -42,6 +43,27 @@ def test_drain_without_an_event_still_caps() -> None:
     drain_bounded(StringIO("abcdef"), chunks, 4)
 
     assert "".join(chunks) == "abcd"
+
+
+def test_wait_unreaped_keeps_the_group_id_until_the_leader_is_reaped() -> None:
+    child = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+
+    assert wait_unreaped(child, 30)
+
+    assert child.returncode is None  # exited, but not reaped
+    os.killpg(child.pid, 0)  # the unreaped leader still holds its group id
+    assert child.wait(timeout=10) == 0
+
+
+def test_wait_unreaped_times_out_on_a_running_child() -> None:
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
+    )
+    try:
+        assert not wait_unreaped(child, 0.2)
+    finally:
+        kill_tree(child)  # not reaped, so the group id is still ours
+        child.wait(timeout=10)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="reads /proc for the grandchild")

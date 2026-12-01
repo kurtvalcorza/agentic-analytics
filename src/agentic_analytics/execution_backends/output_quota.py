@@ -62,6 +62,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import IO
 
+from agentic_analytics import limits
+
 OUTPUT_DIR_NAME = "outputs"
 CONTAINER_OUTPUT_DIR = "/workspace/outputs"
 SUPERVISOR_PATH = "/run/agentic-analytics/supervisor.py"
@@ -71,7 +73,7 @@ VERDICT_MAX_BYTES = 65536
 # than the quota on extracted bytes, which extract_outputs enforces exactly.
 TAR_OVERHEAD_FACTOR = 2
 TAR_OVERHEAD_BYTES = 1024 * 1024
-DEFAULT_MAX_MEMBERS = 10_000
+DEFAULT_MAX_MEMBERS = limits.MAX_EXECUTION_OUTPUT_FILES
 # Outputs are staged under this name inside outputs/ and moved into place only when the whole
 # archive has been written. Archive members may not use the prefix.
 STAGING_PREFIX = ".agentic-analytics-staging-"
@@ -89,7 +91,9 @@ _WINDOWS_FORBIDDEN = set('<>:"|?*\\') | {chr(code) for code in range(32)}
 def quota_threshold(quota_bytes: int) -> int:
     """Free bytes at or below which the run is judged to have exhausted its quota."""
 
-    return max(64 * 1024, quota_bytes // 100)
+    return max(
+        limits.QUOTA_EXHAUSTED_MIN_FREE_BYTES, quota_bytes // limits.QUOTA_EXHAUSTED_FREE_DIVISOR
+    )
 
 
 # The supervisor is a real module, so it is linted, type-checked and unit-tested. Only its

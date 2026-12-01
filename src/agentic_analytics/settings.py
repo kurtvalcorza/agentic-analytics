@@ -7,7 +7,14 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import limits
-from .layout import INTERNAL_DIR_NAME, archive_dir, dataplane_scratch_dir, scratch_dir
+from .layout import (
+    WORKSPACES_DIR_NAME,
+    archive_dir,
+    dataplane_scratch_dir,
+    default_state_dir,
+    internal_dir,
+    scratch_dir,
+)
 
 _SIZE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgt]i?b?|b|bytes)?\s*$", re.IGNORECASE)
 _UNITS = {"": 1, "b": 1, "bytes": 1}
@@ -31,8 +38,9 @@ def parse_size(value: str) -> int | None:
 
 
 _DOCKER_UNITS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4, "p": 1024**5}
-# Container tmpfs mounts other than outputs/: /tmp (128 MiB) and /dev/shm (64 MiB).
-_DOCKER_SCRATCH_TMPFS_BYTES = (128 + 64) * 1024**2
+# Container tmpfs mounts other than outputs/: /tmp and /dev/shm (sizes in limits.py).
+_DOCKER_SCRATCH_TMPFS_MIB = limits.DOCKER_TMP_TMPFS_MIB + limits.DOCKER_SHM_MIB
+_DOCKER_SCRATCH_TMPFS_BYTES = _DOCKER_SCRATCH_TMPFS_MIB * limits.MIB
 
 
 def _docker_bytes(value: str) -> int | None:
@@ -53,8 +61,8 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="AGENTIC_ANALYTICS_", extra="ignore")
 
-    state_dir: Path = Field(default=Path(INTERNAL_DIR_NAME) / "state")
-    workspace_base_dir: Path = Field(default=Path(INTERNAL_DIR_NAME) / "workspaces")
+    state_dir: Path = Field(default=default_state_dir(Path()))
+    workspace_base_dir: Path = Field(default=internal_dir(Path()) / WORKSPACES_DIR_NAME)
     allowed_workspace_roots: list[Path] = Field(default_factory=lambda: [Path.cwd()])
     max_sample_rows: int = Field(default=100, ge=1, le=1000)
     max_query_rows: int = Field(default=200, ge=1, le=10_000)
@@ -112,19 +120,21 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_output_quota(self) -> Self:
-        # tmpfs pages are charged to the container's memory cgroup, together with /tmp
-        # (128 MiB) and /dev/shm (64 MiB). A quota near the memory limit would end in an OOM
-        # kill instead of ENOSPC. A size that cannot be read cannot be checked, so it is refused.
+        # tmpfs pages are charged to the container's memory cgroup, together with /tmp and
+        # /dev/shm. A quota near the memory limit would end in an OOM kill instead of ENOSPC.
+        # A size that cannot be read cannot be checked, so it is refused.
         memory = _docker_bytes(self.docker_memory)
         if memory is None:
             raise ValueError(
                 f"docker_memory {self.docker_memory!r} is not a size such as '1g', '512m' or "
                 "'1.5g', so the output quota cannot be checked against it"
             )
-        if self.docker_output_quota_bytes + _DOCKER_SCRATCH_TMPFS_BYTES > 0.8 * memory:
+        share = limits.DOCKER_TMPFS_MEMORY_SHARE
+        if self.docker_output_quota_bytes + _DOCKER_SCRATCH_TMPFS_BYTES > share * memory:
             raise ValueError(
-                "docker_output_quota_bytes plus 192 MiB for /tmp and /dev/shm must stay below "
-                "80% of docker_memory, because tmpfs pages are charged to container memory"
+                f"docker_output_quota_bytes plus {_DOCKER_SCRATCH_TMPFS_MIB} MiB for /tmp and "
+                f"/dev/shm must stay below {share:.0%} of docker_memory, because tmpfs pages "
+                "are charged to container memory"
             )
         return self
 

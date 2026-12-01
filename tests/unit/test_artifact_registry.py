@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from agentic_analytics.ids import EntityType, new_id
+from agentic_analytics.layout import default_state_dir
 from agentic_analytics.models import Artifact
 from agentic_analytics.repositories import ArtifactRepository
 from agentic_analytics.services.artifact_registry import (
@@ -10,6 +11,7 @@ from agentic_analytics.services.artifact_registry import (
     ArtifactRegistry,
     snapshot_workspace,
 )
+from agentic_analytics.settings import Settings
 
 
 def _registry(tmp_path: Path, **kwargs) -> ArtifactRegistry:
@@ -40,6 +42,16 @@ def test_registry_archives_outside_workspace_with_explicit_media_type(tmp_path: 
     archived = registry.archived_path(artifact)
     assert archived.is_file()
     assert workspace not in archived.parents
+    # R3: lineage names the real archive (under state_dir) without an absolute server path.
+    assert artifact.lineage["archive_root"] == "<state_dir>/artifacts"
+    assert archived.is_relative_to(tmp_path / "state" / "artifacts")
+
+
+def test_settings_default_paths_come_from_layout() -> None:
+    fields = Settings.model_fields
+    assert fields["state_dir"].default == default_state_dir(Path())
+    assert fields["state_dir"].default == Path(".agentic-analytics") / "state"
+    assert fields["workspace_base_dir"].default == Path(".agentic-analytics") / "workspaces"
 
 
 def test_registry_enforces_artifact_count_limit(tmp_path: Path) -> None:

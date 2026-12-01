@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, TypeGuard
@@ -175,6 +175,20 @@ class Validator(Protocol):
     def check(self, context: ValidationContext) -> CheckResult: ...
 
 
+def stats_prefetch(validators: Iterable[Validator]) -> tuple[bool, bool]:
+    """``(null_counts, distinct)``: what these validators will ask ``table_stats`` for (C15).
+
+    A validator that reads table statistics declares it with ``table_stats_null_counts`` or
+    ``table_stats_distinct``, so the prefetch follows the validator, not its name.
+    """
+
+    selected = list(validators)
+    return (
+        any(getattr(validator, "table_stats_null_counts", False) for validator in selected),
+        any(getattr(validator, "table_stats_distinct", False) for validator in selected),
+    )
+
+
 def _finding(
     context: ValidationContext,
     check: str,
@@ -302,6 +316,7 @@ class StaleSourceValidator:
 
 class DuplicateObservationValidator:
     name = "duplicates"
+    table_stats_distinct = True
 
     def check(self, context: ValidationContext) -> CheckResult:
         findings: list[ValidationFinding] = []
@@ -317,7 +332,9 @@ class DuplicateObservationValidator:
             supported += 1
             keys = context.source_duplicate_keys(source)
             try:
-                stats = context.table_stats(source, path, distinct=True, duplicate_keys=keys)
+                stats = context.table_stats(
+                    source, path, distinct=self.table_stats_distinct, duplicate_keys=keys
+                )
             except DataPlaneError as exc:
                 _source_read_failure(result, source, exc)
                 continue
@@ -370,6 +387,7 @@ class DuplicateObservationValidator:
 
 class MissingnessValidator:
     name = "missingness"
+    table_stats_null_counts = True
 
     def check(self, context: ValidationContext) -> CheckResult:
         findings: list[ValidationFinding] = []
@@ -383,7 +401,7 @@ class MissingnessValidator:
                 continue
             supported += 1
             try:
-                stats = context.table_stats(source, path, null_counts=True)
+                stats = context.table_stats(source, path, null_counts=self.table_stats_null_counts)
             except DataPlaneError as exc:
                 _source_read_failure(result, source, exc)
                 continue

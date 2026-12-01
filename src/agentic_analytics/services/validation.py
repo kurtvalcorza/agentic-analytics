@@ -18,7 +18,12 @@ from agentic_analytics.repositories import (
     SourceRepository,
     ValidationRunRepository,
 )
-from agentic_analytics.validators.core import DEFAULT_VALIDATORS, ValidationContext, Validator
+from agentic_analytics.validators.core import (
+    DEFAULT_VALIDATORS,
+    ValidationContext,
+    Validator,
+    stats_prefetch,
+)
 
 from .workspace import WorkspaceService
 
@@ -99,6 +104,9 @@ class ValidationService:
             )
         workspace_root = self.workspace.authorize_workspace(session.workspace_root)
         evidence = self.evidence.list(session.id)
+        prefetch_null_counts, prefetch_distinct = stats_prefetch(
+            validator for validator in self.validators if validator.name in selected
+        )
         context = ValidationContext(
             session=session,
             evidence=evidence,
@@ -108,8 +116,8 @@ class ValidationService:
             claim_texts=claim_texts or [],
             duplicate_keys=duplicate_keys or {},
             data_plane=self.data_plane,
-            prefetch_null_counts="missingness" in selected,
-            prefetch_distinct="duplicates" in selected,
+            prefetch_null_counts=prefetch_null_counts,
+            prefetch_distinct=prefetch_distinct,
         )
         all_findings: list[ValidationFinding] = []
         checks_run: list[str] = []

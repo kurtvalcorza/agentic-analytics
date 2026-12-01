@@ -44,6 +44,19 @@ def _keys(
         raise RequestError(f"{what} has unknown fields {sorted(unknown)}")
 
 
+# Source kinds the engine can read. Standard library only, so this cannot import
+# models.SourceKind; tests/unit/test_dataplane_requests.py keeps it equal to
+# models.READABLE_SOURCE_KINDS.
+READABLE_KINDS: frozenset[str] = frozenset({"csv", "parquet"})
+
+
+def _kind(data: dict[str, Any]) -> str:
+    kind = _str(data, "kind")
+    if kind not in READABLE_KINDS:
+        raise RequestError(f"kind must be one of {sorted(READABLE_KINDS)}")
+    return kind
+
+
 def _str(data: dict[str, Any], key: str) -> str:
     value = data[key]
     if not isinstance(value, str):
@@ -148,7 +161,7 @@ class SourceView:
     def from_json(cls, value: Any) -> SourceView:
         data = _object(value, "source")
         _keys(data, "source", {"view", "kind", "path"})
-        return cls(view=_str(data, "view"), kind=_str(data, "kind"), path=_absolute(data, "path"))
+        return cls(view=_str(data, "view"), kind=_kind(data), path=_absolute(data, "path"))
 
 
 # --- operations -----------------------------------------------------------------------------
@@ -266,7 +279,7 @@ class ProfileRequest:
         return cls(
             limits=EngineLimits.from_json(data["limits"]),
             path=_absolute(data, "path"),
-            kind=_str(data, "kind"),
+            kind=_kind(data),
             sample_limit=_int(data, "sample_limit"),
             max_profile_columns=_int(data, "max_profile_columns"),
         )
@@ -318,7 +331,7 @@ class TableStatsRequest:
         return cls(
             limits=EngineLimits.from_json(data["limits"]),
             path=_absolute(data, "path"),
-            kind=_str(data, "kind"),
+            kind=_kind(data),
             null_counts=_bool(data, "null_counts"),
             distinct=_bool(data, "distinct"),
             duplicate_keys=tuple(keys),
