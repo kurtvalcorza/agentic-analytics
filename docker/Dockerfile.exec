@@ -12,7 +12,14 @@ RUN ["/uv", "export", "--frozen", "--only-group", "exec", "--no-emit-project", \
      "--format", "requirements-txt", "--output-file", "/requirements-exec.txt"]
 
 # Stage 2: the execution image.
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+
+# Security fix not yet in the base image (CVE-2026-124851). The pin fails the build loudly
+# if Debian replaces it; drop this step once the base digest ships deb13u1 or later.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+       libzstd1=1.5.7+dfsg-1+deb13u1 \
+    && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -23,10 +30,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # --require-hashes: only the locked artifacts. --no-deps: the export is already complete.
 # --only-binary: the slim image has no compiler, so a package without a CPython 3.15 wheel
 # fails here instead of attempting a source build.
+# pip is then uninstalled: nothing in the sandbox installs packages at runtime, and the
+# base image's pip vendors its own msgpack, urllib3 and setuptools, which carried HIGH
+# CVEs outside uv.lock's reach (S1).
 COPY --from=requirements /requirements-exec.txt /tmp/requirements-exec.txt
 RUN python -m pip install --no-cache-dir --require-hashes --no-deps --only-binary :all: \
         -r /tmp/requirements-exec.txt \
-    && rm /tmp/requirements-exec.txt
+    && rm /tmp/requirements-exec.txt \
+    && python -m pip uninstall --yes pip
 
 # Fixed unprivileged identity for running the image by hand. The backend always passes an
 # explicit non-root --user (the server's own uid:gid, or docker_user) and refuses uid 0.
