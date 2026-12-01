@@ -1,0 +1,4 @@
+# The Trivy scanner CI runs against the execution image (.github/workflows/quality.yml).
+# It is pinned here, by tag and digest, so Dependabot's docker updates cover it (R8).
+# CI builds it as is: docker build -t ci-trivy:pinned - < docker/Dockerfile.trivy
+FROM aquasec/trivy:0.67.2@sha256:e2b22eac59c02003d8749f5b8d9bd073b62e30fefaef5b7c8371204e0a4b0c08

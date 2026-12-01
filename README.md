@@ -118,13 +118,13 @@ The remaining hardening work is tracked in the security-hardening RFC (issue #10
 
 Requires Python 3.12+ on Linux or macOS. **Native Windows is not supported:** importing the package there raises `UnsupportedPlatformError`, because the confined data plane needs Linux (Landlock and seccomp) and process control needs POSIX. On Windows, run the server and the tests in WSL2 or a Linux container. macOS runs without data-plane confinement (see above).
 
-CI installs exactly the reviewed `uv.lock` (`uv sync --frozen`), pins GitHub Actions by commit SHA and the sandbox's base images by digest, and runs a dependency vulnerability scan (`pip-audit`) plus SBOM generation. The sandbox image installs its Python packages from the same `uv.lock` (the `exec` dependency group), with hashes, so the server and the sandbox run the same versions and the scan covers both. It enforces `ruff format` and a test coverage floor of 85%. For Python dependencies Dependabot changes only `uv.lock`: minor and patch updates come as one grouped weekly PR, other updates one PR each, and raising a version range in `pyproject.toml` is a deliberate change. Dependabot also proposes weekly bumps of the pinned Actions (grouped) and of the Dockerfile's base images. To reproduce the CI checks locally:
+CI installs exactly the reviewed `uv.lock` (`uv sync --frozen`), pins GitHub Actions by commit SHA and the sandbox's base images by digest, and runs a dependency vulnerability scan (`pip-audit`) plus SBOM generation. The sandbox image installs its Python packages from the same `uv.lock` (the `exec` dependency group), with hashes, so the server and the sandbox run the same versions and the scan covers both. It enforces `ruff format` and a test coverage floor of 85%. For Python dependencies Dependabot changes only `uv.lock`: minor and patch updates come as one grouped weekly PR, other updates one PR each, and raising a version range in `pyproject.toml` is a deliberate change. Dependabot also proposes weekly bumps of the pinned Actions (grouped) and of the images in `docker/` (grouped). Each CI tool is pinned once, where Dependabot sees it: uv by the `FROM` line in `docker/Dockerfile.exec`, which CI reads its uv version from; Trivy in `docker/Dockerfile.trivy`; and `pip-audit` in the `audit` dependency group of `uv.lock`. To reproduce the CI checks locally:
 
 ```bash
 uv sync --frozen --extra dev
 uv run --frozen ruff check .
 uv run --frozen ruff format --check .
-uv run --frozen mypy src
+uv run --frozen mypy src scripts
 uv run --frozen pytest --cov=agentic_analytics --cov-fail-under=85
 ```
 

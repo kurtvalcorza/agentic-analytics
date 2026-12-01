@@ -45,6 +45,12 @@ exec = [
   "statsmodels>=0.15.0,<1",
 ]
 
+# The dependency scanner CI runs (supply-chain job). Locked here so Dependabot updates it
+# and the scan covers its own dependencies too (R8).
+audit = [
+  "pip-audit>=2.10.1,<3",
+]
+
 [project.scripts]
 agentic-analytics = "agentic_analytics.server:main"
 
@@ -70,6 +76,11 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 python_version = "3.12"
 strict = true
 packages = ["agentic_analytics"]
+
+[[tool.mypy.overrides]]
+# pyarrow ships no type information; only scripts/ import it (R11).
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true
 
 [tool.coverage.run]
 source = ["agentic_analytics"]

@@ -28,7 +28,7 @@ it is not in the kernel's LSM list), and every data-plane worker fails closed wi
 **Windows.** Native Windows is not supported: importing the package raises
 `UnsupportedPlatformError`. Run the suite inside a WSL2 distribution. It has been run from a
 clone in the Linux filesystem (for example `~/src`); a checkout under `/mnt/c` is untested.
-`ruff` works on Windows, but `mypy src` there reports POSIX-only names (`fcntl`,
+`ruff` works on Windows, but `mypy src scripts` there reports POSIX-only names (`fcntl`,
 `os.killpg`, `resource.RLIMIT_*`) that are not errors on Linux.
 
 ## Steps
@@ -38,7 +38,7 @@ uv sync --frozen --extra dev --python 3.12   # or 3.15
 docker build -t agentic-analytics-exec:test -f docker/Dockerfile.exec .
 uv run --frozen ruff check .
 uv run --frozen ruff format --check .
-uv run --frozen mypy --python-version 3.12 src   # match the version you synced
+uv run --frozen mypy --python-version 3.12 src scripts   # match the version you synced
 uv run --frozen pytest --cov=agentic_analytics --cov-report=term-missing --cov-fail-under=85
 ```
 
